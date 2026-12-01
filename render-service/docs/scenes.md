@@ -15,6 +15,7 @@
 | 平面背景（纯色/已上传图片）或共享 3D 房间 `bg3d` | `filter` 滤镜 |
 | 名牌（DOM 覆盖层，随截图一起出） | 字幕烧录（仍由阿罗娜侧后期烧） |
 | 每人独立走位及 VRMA 轨道 | 寻路、碰撞、自动避开家具 |
+| **说话时扭头互看**（`lookAt` / `timeline[].to`，见 3.4；可选，缺省关闭） | 眼神接触的精确控制（眼球只做少量跟随） |
 
 ## 2. 端点
 
@@ -64,6 +65,9 @@
 | `nameplate` | `{enabled, pos, fontSize, color, activeColor, bg, activeBg, opacity, activeOpacity}` | 开；`auto`；0.034（占画布短边）| `pos`: `auto`（模板决定，后排在头顶）/`above`/`below` |
 | `camera` | `{mode?:"fixed", view?:"wide"}` | 固定 | 房间可用该 GLB 对应的 `views` 预设；省略用文件相机 |
 | `gain` | 0–1 | 0.65 | 口型包络增益（同 `/jobs`） |
+| `lookAt` | 对象，见 3.4 | 无（= 关） | 全场景默认的"说话扭头互看"参数；给了就对所有角色开（`mode:"auto"`），除非角色自己写 `mode:"off"` |
+| `actors[].lookAt` | 对象，见 3.4 | 继承 `lookAt` | 单个角色的覆盖；`mode` = `auto` / `off` / 另一个角色 id（固定看他） |
+| `timeline[].to` | actor id 或 `"camera"`，不能是 `speaker` 自己 | 自动（见 3.4） | 这句话对谁说；说话人看向他 |
 
 署名：服务端按所用模型**固定烧录**（同 `/jobs` 的 `VRM_CREDIT` 与房间配置的 `credit`，合并去重），请求不能改/关。
 
@@ -115,6 +119,48 @@
 - `move` 只移动站位，要迈步还需配合原地走路 VRMA（例如现有压平版 `walk.vrma`，1.35 m 角色可先试约 0.72 m/s）。`animations[].loop` 省略/false 播一次，整数或小数指定循环次数，true 重复到本层下一段或片尾；`layer:"upper"` 只覆盖上身，能边走边挥手。全身片段有权重时跳过该角色的内置一次性动作；表情和口型仍独立。
 - 可复现请求：`examples/duo-room-walk.json`（现有教室、阿罗娜和初音各自起步，叠加上身动作）；先在 `/info` 确认素材和命名视角，再提交 `/scenes/validate`。设置 `SCENES_FRAMELOG=1` 可在本地 `jobs/<id>/frames.jsonl` 核对每人的位置、朝向、动作和取样骨骼。
 
+### 3.4 说话时扭头互看（`lookAt`，arona-scene/1 内的可选字段，**旧脚本不受影响**）
+
+**缺省是关**：整个请求里没有 `lookAt` / `to` 时，每帧发给页面的数据与加字段之前逐字相同（单测对拍）。写了 `lookAt`（顶层或某个角色）才打开；写了 `lookAt` 但不写 `mode` = `auto`。
+
+| 键（顶层 `lookAt` 与 `actors[].lookAt` 通用） | 范围 | 默认 | 含义 |
+|---|---|---|---|
+| `mode` | `auto` / `off` / 角色 id | `auto` | `auto` 见下表；`<id>` = 整场固定看那个角色（听和说都是，只有带显式 `to` 的台词例外）；顶层只能写 `auto`/`off` |
+| `maxYawDeg` / `maxPitchDeg` | 0–90 / 0–45 | **35 / 10** | 头颈+上身**合计**最大水平/俯仰转角（软限幅，见下） |
+| `headWeight` / `neckWeight` / `spineWeight` | 0–1，三者和 >0 | 0.55 / 0.30 / 0.15 | 转角在 head / neck / spine(+chest) 间的分配**份额**（自动归一化，改它们不改总转角）；模型缺 neck → 份额并入 head；有 chest 时 spine 份额 60/40 分给 spine/chest |
+| `eyeWeight` | 0–1 | 1 | 头转不到位时，剩余的水平角交给眼球（VRM `lookAt`，只做水平；模型没有 lookAt 就不做）；0 = 关 |
+| `easeMs` | 50–2000 | **250** | 一次转头的缓入缓出时长（smoothstep）；**从一个人直接转向另一个人**要转的角度最多是从正前方转向某人的两倍，用 1.5×`easeMs`（默认 375 ms，峰值角速度上限 2×`maxYawDeg`/`easeMs` = 280°/s；从/回正前方是 1.5×`maxYawDeg`/`easeMs` = 210°/s） |
+| `trackMs` | 0–1000 | 250 | 仅当说话人或对象在走/转身时生效：目标几何取最近 `trackMs` 内 5 个时刻的平均（用各角色当时的位姿，纯函数），头对移动目标有反应延迟、速度有界；0 = 关。站着不动的角色完全不受影响 |
+| `delayMs` | 0–2000 | **120** | 听者的反应延迟：说话人开口后多久听者才转过来 |
+| `leadMs` | 0–1000 | **80** | 说话人提前多久转向对象（相对句首） |
+| `holdMs` | 0–3000 | 350 | 说完后说话人保持注视多久再回正 |
+| `listenHoldMs` | 0–10000 | 2000 | 听者在说话人说完后继续看着他多久（停顿期间保持）；之后回正 |
+| `minHoldMs` | 0–3000 | 400 | 一次转向至少保持多久才允许下一次（防来回抖）；**实际取 `max(minHoldMs, 1.5×easeMs)`**，保证转头不会被切成半截 |
+| `returnToNeutral` | bool | true | 注视结束后是否回到各自的朝向；false = 一直保持最后看向的人 |
+
+**谁看谁（`auto`）**
+
+| 情形 | 说话人看 | 听者看 |
+|---|---|---|
+| 这句有 `to` | `to`（actor id，或 `"camera"` = 看镜头） | 说话人 |
+| 2 人 | 对方 | 说话人 |
+| 3–4 人，无 `to` | 上一位**不同**的说话人（"我在回答谁"）；没有则下一位不同的说话人；都没有（全场只有他在说话）则舞台上水平最近的人 | 说话人（不管说话人是不是在对他说） |
+| 单人 | 只有 `to:"camera"` 有效；否则 `E_SCENE_LOOKAT_NOOP` 警告 | — |
+
+actor id 不能叫 `auto` / `off` / `camera`**当且仅当**场景用了 `lookAt` 或 `to`（否则 `E_SCENE_LOOKAT_TARGET`；老脚本里这样命名的角色不受影响）。
+
+**时间曲线**（`player/scene-look.mjs`，纯函数，只依赖时间轴）：每个角色得到一串"目标段"。说话人：`[start−leadMs, end+holdMs)` → 对象；听者：`[start+delayMs, end+listenHoldMs)` → 说话人；后开始的段覆盖先开始的（同时开始说话人优先）；没有任何段覆盖 = 回正。然后两步去抖：① 两个注视之间不到 `max(minHold,1.5×ease)+ease` 的"回正小坑"直接抹平（快对话不会回中再转回去）；② 一次换目标必须距上次换目标 ≥ `max(minHold,1.5×ease)`，更早的换目标推迟到那时，期间的中间目标丢弃。每帧页面收到 `look:{to, from, k}`（`k` = 从 `from` 转向 `to` 的缓入缓出进度，纯 `t` 的函数；已稳定在休息位的帧不带 `look` 字段）。
+
+**几何**（`player/render-scene.html`）：目标点 = 对方两眼中点（模型有眼骨则取眼骨，否则头骨上方 4% 身高），自己的眼点同理；两者都先经**当前帧**的 Group 矩阵（站位、缩放、朝向 `face`、走位 `yaw`、高亮缩放都已包含）变到"自己的前向坐标系"，取 yaw/pitch。每个端点先**软限幅**（70% 限幅内恒等，其后 tanh 逼近但不超过限幅，接点一阶连续），再按 `k` 线性混合，所以缓动恰好用满 `easeMs`，且任何帧转角都 <`maxYawDeg`。最后把转角按份额**左乘**到 head/neck/spine/chest 的四元数上（`yaw` 绕父骨 y，`pitch` 绕自身 x，符号沿用 `VrmBody` 的 `−flip` 约定，VRM 0.x 与 1.x 同一套代码）：它是叠加层——叠在待机摇摆、内置一次性动作和 VRMA 上身层**之上**，髋、腿完全不碰，所以走路不会因此滑步；弹簧骨（头发）自然跟着转。
+
+**为什么不用弹簧阻尼**：计划（`buildFramePlan`）是无状态的，`frame(i)` 只依赖 `i`，帧可乱序、可并行重渲；阻尼弹簧要上一帧的状态，会破坏这一性质。这里用"离散目标段 + smoothstep"得到同样平滑的曲线（转头最大角速度 = 1.5×转角/easeMs，默认 35°/250 ms ≈ 210°/s，实测与之吻合），且完全可单测。几何（需要站位/房间/走位）只能在页面里算，所以窗口 API 选的是"计划发 `{to,from,k}`、页面算角度"，而不是节点端发 `{yaw,pitch}`；旧 `window.step(mouth, dt)` 签名不变，`stepScene` 的 `frame.actors[id].look` 是可选字段。
+
+**平面双人站位的几何限制**：`duo-lr` 模板里两个角色各只朝对方转 22°（其余朝镜头），到对方的方位角约 68–72°，默认 35° 的限幅下头只能转到 ~35°，剩下的由眼球补一点：VRM `lookAt` 把输入角映射成小得多的真实眼球转角（rangeMap，多数模型 90°→10°），页面按该比例放大输入，所以眼球最多转到模型自己的行程（实测 10–15°）。要更"正对"，调大 `maxYawDeg`（实测 85° 时说话人与对方的夹角 ≈ 0，但脖子会显得很夸张）或改 `layout.overrides.<id>.face` 让身体多朝对方。
+
+**怎么验证**：开 `SCENES_FRAMELOG=1` 渲染，`jobs/<id>/frames.jsonl` 里每帧每个开了 lookAt 的角色有 `applied.<id>.look`（页面实际应用的转角 `turn`、两眼世界坐标 `eye`、**渲染用骨架**的头部前向 `fwd`、`gyaw`、眼球 yaw）。`python3 tools/verify_look.py --id <jobid> --scene s.json [--port P --root R]` 据此算：到位误差（量到的头朝向 vs 几何要求的限幅后朝向）、到目标的 3D 夹角（及限幅留下的理论残差）、静止摆动、限幅是否被突破、头相对身体的角速度峰值/p99、转头过程中的反向次数；`python3 tools/compare_feet.py <root> <无 lookAt 的 job> <有 lookAt 的 job>`（两次 `idle:false`）逐帧对比站位、双脚世界坐标、腿骨四元数是否一字不差。**软渲染数字只证明功能，与 3090 无关。**
+
+三人示例 `examples/trio-lookat.json`（阿罗娜 → 初音 `to`，初音回答阿罗娜（auto），大肥鱼 `to:"camera"`）、双人示例 `examples/duo-lookat.json`、走位叠加示例 `examples/duo-room-walk-lookat.json`。`/scenes/validate` 的回包带 `plan.lookAt`（每句解析后的对象与每个角色的注视变化时刻），便于对脚本。
+
 ## 4. 错误码
 
 回包：HTTP 状态 + `{"error","code","path","errors":[{code,path,message}…],"warnings":[…]}`；`errors` 列出**所有**发现的问题，`code/path` 是第一个。
@@ -134,6 +180,9 @@
 | `E_SCENE_AUDIO_MISSING` | 400 | 音频素材不存在 / 没给 `audio`·`duration` / 两个都给 |
 | `E_SCENE_AUDIO_FORMAT` | 400 | 不是 16-bit PCM WAV |
 | `E_SCENE_EXPR_UNKNOWN` / `E_SCENE_MOTION_UNKNOWN` | 400 | 表情/内置动作不在该模型的能力表，或 VRMA 文件不可用 |
+| `E_SCENE_LOOKAT_TARGET` | 400 | `actors[].lookAt.mode` 或 `timeline[].to` 不是 actor id（`to` 还可以是 `"camera"`）；顶层 `lookAt.mode` 不是 auto/off；用了 lookAt/to 而 actor id 是保留字 `auto`/`off`/`camera` |
+| `E_SCENE_LOOKAT_SELF` | 400 | 角色看自己（`mode` = 自己的 id，或 `to` = 说话人自己） |
+| `E_SCENE_LOOKAT_RANGE` | 400 | lookAt 数值缺失/非数/越界，或 head+neck+spine 权重和为 0（未知键、`returnToNeutral` 不是 bool 仍是 `E_SCENE_SCHEMA`） |
 | `E_SCENE_TIME_ORDER` | 400 | `start<0`、首句负 gap、`start` 早于上一句 `start` |
 | `E_SCENE_OVERLAP_LIMIT` | 400 | 一句在上一句结束前开始（超过 1 帧容差）——**MVP 不支持抢话** |
 | `E_SCENE_DURATION` | 400 | 帧数 > 1800 |
@@ -143,6 +192,7 @@
 | `E_SCENE_RESOURCE` | 507 | 空闲显存 < 本场景门槛 / 根盘 < 1500 MB / shm < 1000 MB（提交时和开跑时各查一次） |
 | `E_SCENE_TIMEOUT` | 任务态 error | 单帧（默认 30 s）或整个帧循环（默认 max(300 s, 4 s×帧数)）超时 |
 | `E_SCENE_LAYER_FAILED` | 任务态 error | 页面/模型加载失败、ffmpeg 失败等 |
+| `E_SCENE_LOOKAT_UNUSED` / `E_SCENE_LOOKAT_NOOP` | warning | 该句 `to` 但说话人的 lookAt 是关的（无效果）/ 单人场景开了 lookAt 却没有 `to:"camera"` |
 | `E_SCENE_ACTOR_SILENT` / `E_SCENE_CREDIT_SKIPPED` | warning | 角色没台词 / 仅开发机：ffmpeg 无 drawtext（`SCENES_ALLOW_NO_DRAWTEXT=1`），生产没有这个开关就直接报错 |
 
 ## 5. 实现要点（为什么这么做）
@@ -229,6 +279,7 @@ VRMA 路径复用 `/jobs` 已用的 `@pixiv/three-vrm-animation`，房间需包�
 ## 9. 已知限制
 
 * 没有抢话；没有镜头切换；没有入退场；只有 VRM；没有字幕烧录（`text` 仅记录）。
+* look-at：只有头、颈、上身（spine/chest）在转，眼球只做水平跟随；`maxPitchDeg` 默认只有 10°，身高悬殊（大肥鱼看阿罗娜）时仰角会被限住，需要时调大；说话人/对象身体在 0.5 s 内转几百度（如 `move.yaw` 突变 150°）时，头会跟着目标走，角速度由 `trackMs` 限制但仍会比 `easeMs` 的设定快；`to:"camera"` 看的是页面相机位置（平面背景为固定相机，房间为 GLB 相机），不是"观众"的真实视线；同一场景里 `lookAt` 与一次性动作/VRMA 同时驱动 head 时是**叠加**（VRMA 上身层里有点头/挥手，头的最终朝向 = 动画 + 转头）。
 * GPU 路径没实测（只用 Mesa llvmpipe 验证了功能）；页面用的 WebGL 能力与 `/jobs` 页面相同，Chromium 参数沿用线上那一套。**每帧耗时的软渲染数字不能当 3090 数据**。
 * 名牌字体依赖 3090 的 Chromium 字体回退（部署后看一帧）；署名 drawtext 本机 ffmpeg 没有该滤镜，本机验证里是跳过的，**命令与 `/jobs` 逐字相同**，上线后必须看一帧署名条。
 * 宽体 chibi 模型在紧凑模板里会更挤；竖屏 4 人（2×2）在 360×640 上很挤，建议 4 人用横屏。

@@ -4,6 +4,7 @@ import { SCENE_SCHEMA, FACES, LAYOUTS, layoutNames, orientationOf, resolveLayout
   HIGHLIGHT_DEFAULTS, NAMEPLATE_DEFAULTS } from './scene-core.mjs';
 
 import { roomView, VIEW_DEFAULTS } from './bg3d-config.mjs';
+import { LOOKAT_DEFAULTS, LOOKAT_RANGES, LOOKAT_KEYS, LOOKAT_RESERVED, lineTarget, buildLookSegments, lookFrame } from './scene-look.mjs';
 
 export const SCENE_LIMITS = { maxActors: 4, maxLines: 60, maxFrames: 1800, maxPixels: 2.2e6, defaultGap: 0.3, resetAfter: 0.25 };
 export const CANVAS_PRESETS = { landscape: { width: 1280, height: 720 }, portrait: { width: 720, height: 1280 } };
@@ -28,7 +29,7 @@ export function validateScene(body, ctx) {
   if (!isObj(body)) { err('E_SCENE_SCHEMA', '', 'body must be a JSON object'); bail(); }
   const keysOk = (o, allowed, path) => { let ok = true; for (const k of Object.keys(o)) if (!allowed.includes(k)) { ok = false; err('E_SCENE_SCHEMA', path ? `${path}.${k}` : k, `unknown key "${k}"${path ? ` in ${path}` : ''} (have: ${allowed.join(', ')})`); } return ok; };
   const num = (v, d, lo, hi, path, code = 'E_SCENE_SCHEMA') => { const x = v === undefined ? d : v; if (typeof x !== 'number' || !Number.isFinite(x) || x < lo || x > hi) { err(code, path, `${path} must be a number in [${lo}, ${hi}]`); return d; } return x; };
-  keysOk(body, ['schema', 'canvas', 'pre', 'post', 'layout', 'background', 'actors', 'timeline', 'highlight', 'nameplate', 'camera', 'gain'], '');
+  keysOk(body, ['schema', 'canvas', 'pre', 'post', 'layout', 'background', 'actors', 'timeline', 'highlight', 'nameplate', 'camera', 'gain', 'lookAt'], '');
   if (body.schema !== SCENE_SCHEMA) err('E_SCENE_SCHEMA', 'schema', `schema must be "${SCENE_SCHEMA}"`);
 
   // ---- canvas ----
@@ -89,7 +90,7 @@ export function validateScene(body, ctx) {
   else body.actors.forEach((a, i) => {
     const p = `actors[${i}]`;
     if (!isObj(a)) { err('E_SCENE_SCHEMA', p, 'actor must be an object'); return; }
-    keysOk(a, ['id', 'name', 'vrm', 'backend', 'slot', 'pos', 'face', 'scale', 'idle', 'expr', 'move', 'animations', 'actions'], p);
+    keysOk(a, ['id', 'name', 'vrm', 'backend', 'slot', 'pos', 'face', 'scale', 'idle', 'expr', 'move', 'animations', 'actions', 'lookAt'], p);
     if (typeof a.id !== 'string' || !ID_RE.test(a.id)) err('E_SCENE_ACTOR_DUP', `${p}.id`, `actor id must match ${ID_RE}`);
     else if (seen.has(a.id)) err('E_SCENE_ACTOR_DUP', `${p}.id`, `duplicate actor id "${a.id}"`);
     else seen.add(a.id);
@@ -126,7 +127,7 @@ export function validateScene(body, ctx) {
         err('E_SCENE_MOTION_UNKNOWN', `${cp}.name`, 'unknown built-in action (see /info vrmModels)');
       return { name: c.name };
     });
-    actors.push({ id: a.id, name: a.name ?? a.id, vrm: a.vrm, slot: a.slot, pos: a.pos, face: a.face, scale, idle: a.idle !== false, expr, caps, move, animations, actions });
+    actors.push({ id: a.id, name: a.name ?? a.id, vrm: a.vrm, slot: a.slot, pos: a.pos, face: a.face, scale, idle: a.idle !== false, expr, caps, move, animations, actions, lookRaw: a.lookAt, idx: i });
   });
   const byId = new Map(actors.map((a) => [a.id, a]));
 
@@ -195,7 +196,7 @@ export function validateScene(body, ctx) {
     body.timeline.forEach((t, i) => {
       const p = `timeline[${i}]`;
       if (!isObj(t)) { err('E_SCENE_SCHEMA', p, 'timeline entry must be an object'); return; }
-      keysOk(t, ['id', 'speaker', 'audio', 'duration', 'text', 'start', 'gap', 'expr', 'action'], p);
+      keysOk(t, ['id', 'speaker', 'audio', 'duration', 'text', 'start', 'gap', 'expr', 'action', 'to'], p);
       const id = t.id === undefined ? `l${i + 1}` : t.id;
       if (typeof id !== 'string' || !/^[A-Za-z0-9_]{1,24}$/.test(id) || ids.has(id)) err('E_SCENE_SCHEMA', `${p}.id`, 'id must be unique, [A-Za-z0-9_]{1,24}'); else ids.add(id);
       const who = byId.get(t.speaker);
@@ -214,10 +215,52 @@ export function validateScene(body, ctx) {
       const expr = checkExpr(t.expr, who?.caps, `${p}.expr`, err);
       let action = null;
       if (t.action !== undefined) { if (typeof t.action !== 'string' || (who?.caps && !who.caps.actions.includes(t.action))) err('E_SCENE_MOTION_UNKNOWN', `${p}.action`, `unknown action "${t.action}"${who?.caps ? ` (have: ${who.caps.actions.join(', ')})` : ''}`); else action = t.action; }
-      lines.push({ id, speaker: t.speaker, audio: t.audio ?? null, text: t.text ?? '', dur, rate, startIn: t.start, gapIn: t.gap, expr, action });
+      // `to`: who this line is said to (look-at). An actor id other than the speaker, or "camera"; checked against the actors when they are all known
+      let to = null;
+      if (t.to !== undefined) {
+        if (typeof t.to !== 'string') err('E_SCENE_SCHEMA', `${p}.to`, 'to must be an actor id or "camera"');
+        else if (t.to === 'camera') to = 'camera';
+        else if (LOOKAT_RESERVED.includes(t.to) && !byId.has(t.to)) err('E_SCENE_LOOKAT_TARGET', `${p}.to`, `"${t.to}" is not an actor id (to is an actor id or "camera")`);
+        else if (t.to === t.speaker) err('E_SCENE_LOOKAT_SELF', `${p}.to`, `a line cannot be said to its own speaker "${t.to}"`);
+        else if (!byId.has(t.to) && !errors.some((e) => e.code === 'E_SCENE_ACTOR_COUNT')) err('E_SCENE_LOOKAT_TARGET', `${p}.to`, `to "${t.to}" is not an actor id (have: ${[...byId.keys()].join(', ')}; or "camera")`);
+        else to = t.to;
+      }
+      lines.push({ id, speaker: t.speaker, audio: t.audio ?? null, text: t.text ?? '', dur, rate, startIn: t.start, gapIn: t.gap, expr, action, to });
     });
   }
   bail();   // everything structural is settled; the checks below need clean actors / lines
+
+  // ---- look-at: scene-level defaults + per-actor overrides -> one resolved parameter set per actor that looks (absent lookAt = off, so old scripts do not change) ----
+  const parseLook = (raw, path) => {
+    if (raw === undefined) return null;
+    if (!isObj(raw)) { err('E_SCENE_SCHEMA', path, 'lookAt must be an object'); return {}; }
+    keysOk(raw, LOOKAT_KEYS, path);
+    const out = {};
+    if (raw.mode !== undefined) out.mode = raw.mode;
+    for (const [k, [d, lo, hi]] of Object.entries(LOOKAT_RANGES)) if (raw[k] !== undefined) out[k] = num(raw[k], d, lo, hi, `${path}.${k}`, 'E_SCENE_LOOKAT_RANGE');
+    if (raw.returnToNeutral !== undefined) { if (typeof raw.returnToNeutral !== 'boolean') err('E_SCENE_SCHEMA', `${path}.returnToNeutral`, 'returnToNeutral must be true or false'); else out.returnToNeutral = raw.returnToNeutral; }
+    return out;
+  };
+  const topLook = parseLook(body.lookAt, 'lookAt');
+  if (topLook && topLook.mode !== undefined && topLook.mode !== 'auto' && topLook.mode !== 'off') err('E_SCENE_LOOKAT_TARGET', 'lookAt.mode', 'the scene-level lookAt.mode is "auto" or "off"; name a target per actor (actors[].lookAt.mode)');
+  const lookOf = new Map();
+  for (const a of actors) {
+    const path = `actors[${a.idx}].lookAt`, own = parseLook(a.lookRaw, path);
+    const topMode = topLook?.mode === 'auto' || topLook?.mode === 'off' ? topLook.mode : undefined;   // a bad scene-level mode was reported once above
+    const mode = own?.mode ?? topMode ?? (own || topLook ? 'auto' : 'off');
+    if (typeof mode !== 'string') { err('E_SCENE_SCHEMA', `${path}.mode`, 'mode must be "auto", "off" or an actor id'); continue; }
+    if (mode !== 'auto' && mode !== 'off') {
+      if (mode === a.id) err('E_SCENE_LOOKAT_SELF', `${path}.mode`, `actor "${a.id}" cannot be told to look at itself`);
+      else if (!byId.has(mode)) err('E_SCENE_LOOKAT_TARGET', `${path}.mode`, `mode "${mode}" is not "auto", "off" or an actor id (have: ${[...byId.keys()].join(', ')})`);
+    }
+    if (mode === 'off') continue;
+    const P = { ...LOOKAT_DEFAULTS, ...(topLook || {}), ...(own || {}), mode };
+    if (!(P.headWeight + P.neckWeight + P.spineWeight > 0)) err('E_SCENE_LOOKAT_RANGE', path, 'headWeight + neckWeight + spineWeight must be > 0');
+    lookOf.set(a.id, P);
+  }
+  if (lookOf.size || lines.some((l) => l.to)) for (const a of actors) if (LOOKAT_RESERVED.includes(a.id)) err('E_SCENE_LOOKAT_TARGET', `actors[${a.idx}].id`, `actor id "${a.id}" is a reserved word of lookAt/to (auto, off, camera): rename it`);
+  lines.forEach((l, i) => { if (l.to && !lookOf.has(l.speaker)) warn('E_SCENE_LOOKAT_UNUSED', `timeline[${i}].to`, `"${l.speaker}" has lookAt off, so to "${l.to}" changes nothing (listeners still look at the speaker)`); });
+  if (lookOf.size && actors.length === 1 && !lines.some((l) => l.to === 'camera')) warn('E_SCENE_LOOKAT_NOOP', 'lookAt', 'a single actor has no one to look at (give a line to: "camera")');
 
   // ---- layout resolution ----
   const orientation = orientationOf(canvas.width, canvas.height), tpl = layoutT || (actors.every((a) => a.pos) ? 'custom' : null);
@@ -247,8 +290,8 @@ export function validateScene(body, ctx) {
   for (const a of actors) if (!speakersWithLines.has(a.id)) warn('E_SCENE_ACTOR_SILENT', `actors.${a.id}`, `actor "${a.id}" has no lines (no speech track)`);
   const scene = {
     schema: SCENE_SCHEMA, canvas: { ...canvas, orientation }, pre, post, gain, background, layout: { template: tpl, orientation },
-    actors: actors.map((a) => ({ id: a.id, name: a.name, vrm: a.vrm, idle: a.idle, expr: a.expr, place: place[a.id], ...(a.move.length && { move: a.move }), ...(a.animations.length && { animations: a.animations }), ...(a.actions.length && { actions: a.actions }) })),
-    timeline: lines.map((l) => ({ id: l.id, speaker: l.speaker, audio: l.audio, text: l.text, start: l.start, end: l.end, dur: l.dur, rate: l.rate, expr: l.expr, action: l.action })),
+    actors: actors.map((a) => ({ id: a.id, name: a.name, vrm: a.vrm, idle: a.idle, expr: a.expr, place: place[a.id], ...(lookOf.has(a.id) && { look: lookOf.get(a.id) }), ...(a.move.length && { move: a.move }), ...(a.animations.length && { animations: a.animations }), ...(a.actions.length && { actions: a.actions }) })),
+    timeline: lines.map((l) => ({ id: l.id, speaker: l.speaker, audio: l.audio, text: l.text, start: l.start, end: l.end, dur: l.dur, rate: l.rate, expr: l.expr, action: l.action, ...(l.to && { to: l.to }) })),
     highlight, nameplate, ...(background.bg3d && { view }), speechDur, frames, videoSec: +videoSec.toFixed(3),
   };
   return { scene, warnings };
@@ -281,6 +324,7 @@ export function buildFramePlan(scene, envelopes) {
     events.sort((x, y) => x.t - y.t);
     st.actions = [...(a.actions || []), ...lines.filter(l => l.action).map(l => ({ t: l.start, name: l.action }))].sort((x, y) => x.t - y.t);
   }
+  const look = scene.actors.some((a) => a.look) ? buildLookSegments(scene) : null;       // {actorId: [{t, target}]}: when each actor looks at whom (a function of the timeline only)
   const idxAt = (st, t) => { let k = 0; for (let j = 0; j < st.events.length; j++) if (st.events[j].t <= t + 1e-9) k = j; else break; return k; };
   const frame = (i) => {
     const t = frameTime(i, fps, pre), tp = i === 0 ? -Infinity : frameTime(i - 1, fps, pre), out = {};
@@ -293,6 +337,7 @@ export function buildFramePlan(scene, envelopes) {
       if (i === 0 || k !== idxAt(st, tp)) f.expr = st.events[k].map;
       const acts = st.actions.filter(a => a.t <= t + 1e-9 && a.t > tp + 1e-9).map(a => a.name);
       if (acts.length) f.acts = acts;
+      if (look?.[id]) { const lk = lookFrame(look[id], t, st.a.look.easeMs / 1000); if (lk) f.look = lk; }
       out[id] = f;
     }
     return { i, t, speaker, actors: out };
