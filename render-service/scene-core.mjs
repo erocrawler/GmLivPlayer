@@ -31,7 +31,7 @@ export const LAYOUTS = {
   quad: {
     doc: 'four figures (landscape: a row; portrait: 2 x 2, the upper pair behind)',
     landscape: [S(0.14, 0.915, 0.60, 1, 'right'), S(0.38, 0.915, 0.60, 1, 'right'), S(0.62, 0.915, 0.60, 1, 'left'), S(0.86, 0.915, 0.60, 1, 'left')],
-    portrait: [S(0.28, 0.68, 0.34, 1, 'right', 'above'), S(0.72, 0.68, 0.34, 1, 'left', 'above'), S(0.28, 0.93, 0.42, 2, 'right'), S(0.72, 0.93, 0.42, 2, 'left')],
+    portrait: [S(0.28, 0.60, 0.30, 1, 'right', 'above'), S(0.72, 0.60, 0.30, 1, 'left', 'above'), S(0.28, 0.93, 0.40, 2, 'right'), S(0.72, 0.93, 0.40, 2, 'left')],
   },
   custom: { doc: 'no slots: every actor gives its own pos {cx, footY, h, z?}', landscape: [], portrait: [] },
 };

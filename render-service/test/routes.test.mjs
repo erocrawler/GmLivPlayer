@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict'; import http from 'node:http'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
-import { createScenes, parseQuiet, quietWait, vramGateMiB } from '../scenes.mjs';
+import { createScenes, parseQuiet, quietWait, gateMiB } from '../scenes.mjs';
 import { writeWav } from '../audio-mix.mjs';
 import { serverFns, tone } from './helpers.mjs';
 
@@ -16,7 +16,7 @@ function harness(over = {}) {
   const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
   const d = { ASSETS: `${root}/assets`, PLAYER: `${root}/player`, JOBS: `${root}/jobs`, SHM: `${root}/shm`, INTERNAL: 0, jobs, queue, pump: () => { pumped++; }, json, log() {}, readWav: fns.readWav, envelope: fns.envelope,
     freeVramMiB: () => 5000, freeDiskMB: () => 9000, freeShmMB: () => 9000, chromium: null, FONT: '', vrmModels: () => [], vrmCaps, vrmCredit: () => null, safeName: (n) => /^[A-Za-z0-9_.-]{1,80}$/.test(n) && !n.startsWith('.'),
-    MIN_VRAM_MIB: 1200, MIN_DISK_MB: 1500, MIN_SHM_MB: 1000, MAX_PIXELS: 2.2e6, MAX_FRAMES: 1800, env: { SCENES_QUIET: '' }, ...over };
+    MIN_VRAM_MIB: 1200, MIN_DISK_MB: 1500, MIN_SHM_MB: 1000, MAX_PIXELS: 2.2e6, MAX_FRAMES: 1800, modelMiB: (v) => ({ 'x.vrm': 380, 'y.vrm': 123, 'z.vrm': 238, 'w.vrm': 380 })[v], env: { SCENES_QUIET: '' }, ...over };
   const scenes = createScenes(d);
   const srv = http.createServer(async (req, res) => { const u = new URL(req.url, 'http://x'), parts = u.pathname.split('/').filter(Boolean); if (await scenes.route(req, res, u, parts)) return; json(res, 404, { error: 'not found' }); });
   return new Promise((r) => srv.listen(0, '127.0.0.1', () => r({ scenes, jobs, queue, get pumped() { return pumped; }, port: srv.address().port, close: () => srv.close() })));
@@ -44,16 +44,23 @@ test('POST /scenes: 202 queues one job and pumps; a bad body is 400 and queues n
     assert.equal((await call(h, 'DELETE', '/scenes/x')).status, 404);
   } finally { h.close(); }
 });
-test('POST /scenes: queue full is 429 E_SCENE_BUSY, low VRAM/disk is 507 E_SCENE_RESOURCE (VRAM gate grows with actors)', async () => {
+test('POST /scenes: queue full is 429 E_SCENE_BUSY, low VRAM/disk is 507 E_SCENE_RESOURCE (the VRAM gate follows the actors\' own models)', async () => {
   let h = await harness(); try { for (let i = 0; i < 5; i++) h.queue.push({}); const r = await call(h, 'POST', '/scenes', scene()); assert.equal(r.status, 429); assert.equal(r.body.code, 'E_SCENE_BUSY'); } finally { h.close(); }
-  h = await harness({ freeVramMiB: () => 1300 }); try {
-    assert.equal((await call(h, 'POST', '/scenes', scene())).status, 507, '2 actors need 1350');
-    const one = await call(h, 'POST', '/scenes', { ...scene(), actors: [{ id: 'a', vrm: 'x.vrm' }], timeline: [{ speaker: 'a', audio: 'a1.wav' }] }); assert.equal(one.status, 202, '1 actor needs 1200');
+  // need = 120 fixed + 380 (x) + 123 (y) = 623 -> gate max(1200, 623 + 750) = 1373
+  h = await harness({ freeVramMiB: () => 1350 }); try {
+    const r = await call(h, 'POST', '/scenes', scene()); assert.equal(r.status, 507); assert.equal(r.body.code, 'E_SCENE_RESOURCE'); assert.match(r.body.error, /needs about 623 MiB and the gate is 1373/);
+    const one = await call(h, 'POST', '/scenes', { ...scene(), actors: [{ id: 'a', vrm: 'x.vrm' }], timeline: [{ speaker: 'a', audio: 'a1.wav' }] }); assert.equal(one.status, 202, 'one actor: 500 + 750 -> the 1200 floor');
+    const two = await call(h, 'POST', '/scenes', { ...scene(), actors: [{ id: 'a', vrm: 'y.vrm' }, { id: 'b', vrm: 'y.vrm' }] }); assert.equal(two.status, 202, 'two light actors: 120 + 246 + 750 = 1116 -> floor 1200');
     assert.equal((await call(h, 'POST', '/scenes/validate', scene())).status, 200, 'validate never refuses for resources');
+    assert.equal((await call(h, 'POST', '/scenes/validate', scene())).body.plan.vramGateMiB, 1373);
+  } finally { h.close(); }
+  h = await harness({ freeVramMiB: () => 1900 }); try {
+    const quad = { ...scene(), actors: ['x', 'y', 'z', 'w'].map((v, i) => ({ id: 'a' + i, vrm: v + '.vrm' })), timeline: ['a0', 'a1', 'a2', 'a3'].map((s) => ({ speaker: s, audio: 'a1.wav' })) };
+    const r = await call(h, 'POST', '/scenes', quad); assert.equal(r.status, 507, '4 actors: 120 + 380 + 123 + 238 + 380 = 1241 + 750 = 1991 > 1900'); assert.match(r.body.error, /needs about 1241/);
   } finally { h.close(); }
   h = await harness({ freeDiskMB: () => 1400 }); try { const r = await call(h, 'POST', '/scenes', scene()); assert.equal(r.status, 507); assert.equal(r.body.code, 'E_SCENE_RESOURCE'); } finally { h.close(); }
   h = await harness({ freeVramMiB: () => -1 }); try { assert.equal((await call(h, 'POST', '/scenes', scene())).status, 202, 'no nvidia-smi (-1) does not block, as in /jobs'); } finally { h.close(); }
-  assert.deepEqual([1, 2, 3, 4].map((n) => vramGateMiB(1200, n)), [1200, 1350, 1500, 1650]);
+  assert.equal(gateMiB(1200, 500), 1250); assert.equal(gateMiB(1200, 100), 1200); assert.equal(gateMiB(1200, 1241), 1991); assert.equal(gateMiB(1200, 500, 0), 1200);
 });
 test('quiet window: 08:55-09:30 China time answers 503 E_SCENE_QUIET_WINDOW with Retry-After; validate still works; outside the window it passes', () => {
   const q = parseQuiet('08:55-09:30'); assert.deepEqual([q.from, q.to], [535, 570]);
@@ -70,6 +77,6 @@ test('quiet window through the route (uses the clock: forced via a window that c
 });
 test('/info block: schema, vrm only, 4 actors, layouts, overlap unsupported; SCENES_MAX_ACTORS caps it', async () => {
   const h = await harness(); const i = h.scenes.info(); h.close();
-  assert.equal(i.schema, 'arona-scene/1'); assert.deepEqual(i.backends, ['vrm']); assert.equal(i.maxActors, 4); assert.deepEqual(Object.keys(i.layouts), ['solo', 'duo-lr', 'trio', 'quad', 'custom']); assert.equal(i.overlap, 'unsupported'); assert.deepEqual(i.canvasPresets.landscape, { width: 1280, height: 720 });
+  assert.equal(i.schema, 'arona-scene/1'); assert.deepEqual(i.backends, ['vrm']); assert.equal(i.maxActors, 4); assert.deepEqual(Object.keys(i.layouts), ['solo', 'duo-lr', 'trio', 'quad', 'custom']); assert.equal(i.overlap, 'unsupported'); assert.equal(i.vram.minMiB, 1200); assert.equal(i.vram.marginMiB, 750); assert.match(i.vram.formula, /sum\(model MiB/); assert.deepEqual(i.canvasPresets.landscape, { width: 1280, height: 720 });
   const h2 = await harness({ env: { SCENES_QUIET: '', SCENES_MAX_ACTORS: '2' } }); assert.equal(h2.scenes.info().maxActors, 2); assert.equal((await call(h2, 'POST', '/scenes/validate', { ...scene(), actors: ['a', 'b', 'c'].map((id, k) => ({ id, vrm: ['x', 'y', 'z'][k] + '.vrm' })) })).body.code, 'E_SCENE_ACTOR_COUNT'); h2.close();
 });

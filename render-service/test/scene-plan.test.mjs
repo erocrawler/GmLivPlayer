@@ -114,9 +114,11 @@ test('http status per code; every code in the doc maps somewhere', () => {
 test('warnings: an actor with no lines', () => {
   const r = validateScene(duo({ actors: [{ id: 'a', vrm: 'x.vrm' }, { id: 'b', vrm: 'y.vrm' }, { id: 'c', vrm: 'z.vrm' }] }), fakeCtx()); assert.equal(r.warnings[0].code, 'E_SCENE_ACTOR_SILENT');
 });
-test('estimate is labelled as an estimate and grows with actors and frames', () => {
-  const a = estimate(validateScene(duo(), fakeCtx()).scene), b = estimate(validateScene(duo({ actors: [{ id: 'a', vrm: 'x.vrm' }, { id: 'b', vrm: 'y.vrm' }, { id: 'c', vrm: 'z.vrm' }] }), fakeCtx()).scene);
-  assert.ok(b.estVramMiB > a.estVramMiB); assert.match(a.note, /not measurements/);
+test('estimate is labelled as an estimate; frames and VRAM grow with the scene; VRAM follows each actor\'s own model', () => {
+  const two = validateScene(duo(), fakeCtx()).scene, three = validateScene(duo({ actors: [{ id: 'a', vrm: 'x.vrm' }, { id: 'b', vrm: 'y.vrm' }, { id: 'c', vrm: 'z.vrm' }] }), fakeCtx()).scene;
+  const sizes = { 'x.vrm': 380, 'y.vrm': 123, 'z.vrm': 238 }, v = { modelMiB: (f) => sizes[f], fixedMiB: 120 };
+  assert.equal(estimate(two, v).estVramMiB, 120 + 380 + 123); assert.equal(estimate(three, v).estVramMiB, 120 + 380 + 123 + 238); assert.match(estimate(two, v).note, /neither is a measurement/);
+  assert.ok(estimate(two).estVramMiB > 0 && estimate(three).estSec > estimate(two).estSec - 1);
 });
 
 // ---- the per-frame plan ----

@@ -58,11 +58,14 @@ window.initScene=async(spec)=>{
     const a={id:s.id,name:s.name,body,player,vrm,group,place:s.place,gauge:{height:Math.max(body.gauge.height,box.max.y-box.min.y),feetY:body.gauge.feetY},mats:collectMaterials(vrm.scene),plate:null,idx};
     if(spec.nameplate.enabled) a.plate=makePlate(a,spec);
     actors.set(s.id,a); order.push(a);
-    // idle phase: each actor idles a different amount of time before frame 0, so the blinks and sways do not run in step
-    if(s.idle!==false&&idx>0){ player.params.mouthOpen=0; player.params.vowel=0; const k=Math.round(idx*0.37*24); for(let i=0;i<k;i++) player.draw(1/24) }
     info.push({id:s.id,gauge:a.gauge,expressions:player.expressions.map(e=>e.id),materials:a.mats.length});
   }
   place(order.map(a=>[a,{hl:0}]),true);
+  // settle before frame 0: the springs (hair, skirts) start from the pose they were loaded in, at the origin; moving the figure to its place
+  // would whip them, so they are reset where the figure now stands and run a few steps. Each actor also idles a different amount of time
+  // (idx x 0.37 s), so the blinks and sways do not run in step.
+  for(const a of order) a.vrm.springBoneManager?.reset();
+  for(const a of order){ a.player.params.mouthOpen=0; a.player.params.vowel=0; const k=8+(a.idx>0&&spec.actors[a.idx].idle!==false?Math.round(a.idx*0.37*24):0); for(let i=0;i<k;i++) a.player.draw(1/24) }
   window.sceneReady=true;
   return {actors:info,renderer:rendererName()};
 };
