@@ -223,6 +223,8 @@ curl -s -H "x-render-key: $K" $B/scenes/$ID/video.mp4 -o scene.mp4
 
 ## 7. 部署到 3090（清单；**未执行**）
 
+> **仓库布局 ≠ 主机布局。** 仓库里 `render-service/` 是平铺的（`server.mjs`、`scenes.mjs`、`render-scene.html`、`scene-*.mjs` 同一层）；主机上 Node 文件在 `service/`，页面与前端文件在 `player/`。下表里的 `service/…`、`player/…` 指**主机**路径。仓库→主机的映射、暂存脚本（`tools/stage-host-layout.sh`）与完整步骤见 [DEPLOY-3090.md](DEPLOY-3090.md)；`scene-core.mjs`、`scene-look.mjs` 在主机上要**两边都放**（页面以 `/scene-core.mjs` 载入，`scene-plan.mjs`/`scenes.mjs` 以 `./scene-core.mjs` 载入）。
+
 **要拷的文件（全部新增，除 `server.mjs`）**
 
 | 文件 | 去向 | 大小 |
