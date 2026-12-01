@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><title>arona-render scene page</title>
+<style>html,body{margin:0;overflow:hidden}body{background:#20222b center/cover no-repeat;position:relative}canvas{display:block}
+#plates{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
+.plate{position:absolute;white-space:nowrap;font-family:"WenQuanYi Zen Hei Mono","Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",sans-serif;font-weight:700;line-height:1.25;text-align:center;box-sizing:border-box}</style>
+<canvas id="stage"></canvas><div id="plates"></div>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/examples/jsm/":"/node_modules/three/examples/jsm/","@pixiv/three-vrm":"/node_modules/@pixiv/three-vrm/lib/three-vrm.module.js","@pixiv/three-vrm-animation":"/node_modules/@pixiv/three-vrm-animation/lib/three-vrm-animation.module.js"}}</script>
+<script type="module">
+// Frame-stepped MULTI-actor page used by POST /scenes (arona-scene/1). One canvas, one THREE.WebGLRenderer, one Scene, one fixed camera;
+// every actor is a real VrmBody + BodyPlayer from /dist-multi (so idle, expressions, one-shot actions and lip-sync are exactly the single-actor
+// page's), but each VrmBody's own renderer is replaced by a no-op: its pose is written to the VRM, its VRM scene is moved into the shared
+// Scene (inside a per-actor Group that carries the layout position / scale / facing / highlight), and this page draws everything once.
+// The clock moves by exactly dt per stepScene() call, as in render.html. Nothing here touches render.html or the /jobs page.
+import * as THREE from 'three'
+import { VRMUtils } from '@pixiv/three-vrm'
+import { BodyPlayer } from '/dist-multi/body.js'
+import { VrmBody } from '/dist-multi/vrm.js'
+import { placeActor, highlightAt, plateAnchor, lerp, lerpHex, CAMERA, FACE_YAW_DEG } from '/scene-core.mjs'
+const q=new URLSearchParams(location.search), W=+q.get('w'), H=+q.get('h');
+const canvas=document.getElementById('stage'); canvas.width=W; canvas.height=H; canvas.style.width=W+'px'; canvas.style.height=H+'px';
+if(q.get('bg')) document.body.style.backgroundImage=`url(${q.get('bg')})`; else if(q.get('bgc')) document.body.style.background=q.get('bgc');
+window.sceneReady=false; window.err=null;
+const NOOP_RENDERER={render(){},setSize(){},setClearColor(){},dispose(){},info:{memory:{},render:{}}};
+const COLOR_PROPS=['color','shadeColorFactor','emissive','matcapFactor'];
+let R=null, scene=null, camera=null, S=null; const actors=new Map(); let order=[];
+function collectMaterials(root){
+  const seen=new Set(), out=[];
+  root.traverse(o=>{ if(!o.isMesh) return; for(const m of (Array.isArray(o.material)?o.material:[o.material])){ if(!m||seen.has(m)) continue; seen.add(m);
+    const props=COLOR_PROPS.filter(p=>m[p]&&m[p].isColor).map(p=>[p,m[p].clone()]); if(props.length) out.push({m,props}) } });
+  return out;
+}
+function setBrightness(a,b){ for(const {m,props} of a.mats) for(const [p,c0] of props) m[p].copy(c0).multiplyScalar(b) }
+function makePlate(a,spec){
+  const el=document.createElement('div'); el.className='plate'; el.textContent=a.name; document.getElementById('plates').appendChild(el);
+  const np=spec.nameplate, px=Math.max(8,Math.round(np.fontSize*Math.min(W,H))), pa=plateAnchor(a.place,np.pos,(px*1.9)/H);
+  Object.assign(el.style,{fontSize:px+'px',padding:`${(px*0.3).toFixed(1)}px ${(px*0.9).toFixed(1)}px`,borderRadius:(px*0.7).toFixed(1)+'px',left:(pa.x*W).toFixed(1)+'px',transform:'translateX(-50%)'});
+  if(pa.anchor==='top') el.style.top=(pa.y*H).toFixed(1)+'px'; else el.style.bottom=((1-pa.y)*H).toFixed(1)+'px';
+  return el;
+}
+function stylePlate(a,np,k){ const el=a.plate; if(!el) return; el.style.background=lerpHex(np.bg,np.activeBg,k); el.style.color=lerpHex(np.color,np.activeColor,k); el.style.opacity=String(lerp(np.opacity,np.activeOpacity,k)) }
+window.initScene=async(spec)=>{
+  S=spec;
+  R=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,premultipliedAlpha:true,preserveDrawingBuffer:true});
+  R.setClearColor(0x000000,0); R.setPixelRatio(1); R.setSize(W,H,false);
+  scene=new THREE.Scene();
+  const light=new THREE.DirectionalLight(0xffffff,Math.PI); light.position.set(1,1,1).normalize(); scene.add(light,new THREE.AmbientLight(0xffffff,0.6));   // the single-actor page's own two lights
+  const Vh=CAMERA.viewHeightM, D=Vh/2/Math.tan(CAMERA.fovDeg*Math.PI/360);
+  camera=new THREE.PerspectiveCamera(CAMERA.fovDeg,W/H,0.1,100); camera.position.set(0,Vh/2,D); camera.lookAt(0,Vh/2,0); camera.updateProjectionMatrix();
+  const info=[];
+  for(let idx=0;idx<spec.actors.length;idx++){ const s=spec.actors[idx];           // one at a time: no decode peaks from parallel loads
+    const body=new VrmBody(), player=new BodyPlayer(canvas,body,{autoplay:false,idle:s.idle!==false});
+    await player.load(s.url);
+    try{player.setExpression(null)}catch(e){}
+    player.view.x=0; player.view.y=0; player.view.zoom=1; player.view.pitch=0; player.view.yaw=0; player.view.gaze=1;
+    body.renderer=NOOP_RENDERER; body.canvas=canvas; body.roomReady=true;      // body.render() now only writes the pose
+    const vrm=body.getVRM(), group=new THREE.Group(); group.add(vrm.scene); scene.add(group);
+    const box=new THREE.Box3().setFromObject(vrm.scene);   // the figure's real extent: VrmBody's own gauge is a head-and-torso estimate that undershoots a chibi (the fish), and a skinned bbox can come out empty (Arona: 0.001), so the taller of the two
+    const a={id:s.id,name:s.name,body,player,vrm,group,place:s.place,gauge:{height:Math.max(body.gauge.height,box.max.y-box.min.y),feetY:body.gauge.feetY},mats:collectMaterials(vrm.scene),plate:null,idx};
+    if(spec.nameplate.enabled) a.plate=makePlate(a,spec);
+    actors.set(s.id,a); order.push(a);
+    // idle phase: each actor idles a different amount of time before frame 0, so the blinks and sways do not run in step
+    if(s.idle!==false&&idx>0){ player.params.mouthOpen=0; player.params.vowel=0; const k=Math.round(idx*0.37*24); for(let i=0;i<k;i++) player.draw(1/24) }
+    info.push({id:s.id,gauge:a.gauge,expressions:player.expressions.map(e=>e.id),materials:a.mats.length});
+  }
+  place(order.map(a=>[a,{hl:0}]),true);
+  window.sceneReady=true;
+  return {actors:info,renderer:rendererName()};
+};
+function place(list,first){ for(const [a,st] of list){ const hl=S.highlight, h=highlightAt(hl,st.hl);
+  const P=placeActor(a.place,{aspect:W/H},a.gauge,{scale:h.scale,lift:h.lift,dz:h.dz});
+  a.group.position.set(P.x,P.y,P.z); a.group.scale.setScalar(P.s); a.group.rotation.y=(FACE_YAW_DEG[a.place.face]||0)*Math.PI/180;
+  setBrightness(a,h.bright); a.last={bright:h.bright,scale:P.s,dz:P.z,hl:st.hl}; if(!first) stylePlate(a,S.nameplate,Math.min(1,st.hl)) } }
+// frame: {dt, actors:{id:{mouth, hl, expr?, acts?}}} — mouth: this actor's own envelope scalar; hl: 0..1 how much it is the speaker now
+window.stepScene=(frame)=>{
+  const list=[];
+  for(const a of order){ const f=frame.actors[a.id]||{mouth:0,hl:0}; if(f.expr!==undefined) a.player.setExpressions(f.expr); list.push([a,f]) }
+  place(list,false);
+  const applied={};
+  for(const [a,f] of list){
+    for(const n of (f.acts||[])){ try{a.player.act(n)}catch(e){} }
+    a.player.params.mouthOpen=Math.max(0,Math.min(1,f.mouth)); a.player.params.vowel=0; a.player.draw(frame.dt);
+    const em=a.vrm.expressionManager; applied[a.id]={mouthParam:a.player.params.mouthOpen,aa:em?em.getValue('aa'):null,blink:em?Math.max(em.getValue('blink')||0,em.getValue('blinkLeft')||0):null,...a.last};
+  }
+  scene.updateMatrixWorld(true); R.render(scene,camera);
+  return applied;
+};
+function rendererName(){ try{ const gl=R.getContext(), x=gl.getExtension('WEBGL_debug_renderer_info'); return x?gl.getParameter(x.UNMASKED_RENDERER_WEBGL):'unknown' }catch(e){ return 'unknown' } }
+window.renderer=rendererName;
+// releases every VRM (geometry, textures, materials) and the GL context; reports three.js's own resource counters before and after
+window.disposeScene=()=>{
+  const before={...R.info.memory};
+  for(const a of order){ try{a.player.dispose?.()}catch(e){} try{a.body.dispose()}catch(e){} scene.remove(a.group); VRMUtils.deepDispose(a.vrm.scene); a.plate?.remove() }
+  const after={...R.info.memory}; R.dispose(); try{R.forceContextLoss()}catch(e){}
+  actors.clear(); order=[]; return {before,after};
+};
+// single-actor compatibility: the /jobs page's globals, aimed at the first actor (the one the legacy signature can mean)
+window.step=(mouth,dt)=>{ const a=order[0]; if(!a) return 0; const fr={dt,actors:{}}; for(const o of order) fr.actors[o.id]={mouth:o===a?mouth:0,hl:1}; window.stepScene(fr); return 1 };
+window.setExprs=m=>order[0]?.player.setExpressions(m);
+window.act=n=>{ try{order[0]?.player.act(n)}catch(e){} };
+window.exprIds=id=>(id?actors.get(id):order[0])?.player.expressions.map(e=>e.id)||[];
+window.sceneReady=true;
+</script></html>

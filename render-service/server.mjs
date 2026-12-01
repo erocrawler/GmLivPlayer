@@ -2,6 +2,7 @@
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process'; import { chromium } from 'playwright-core';
 import { checkBg3dConfig, roomView } from './bg3d-config.mjs';
+import { createScenes } from './scenes.mjs';   // POST /scenes (arona-scene/1): several VRM actors in one WebGL scene; /jobs is not touched by it
 const ROOT=process.env.RENDER_ROOT||'/workspace/plana-render', PLAYER=ROOT+'/player', ASSETS=ROOT+'/assets', JOBS=ROOT+'/jobs';
 const PORT=+(process.env.PORT||18189), INTERNAL=+(process.env.INTERNAL_PORT||18190);
 const KEY=fs.readFileSync(ROOT+'/.key','utf8').trim();
@@ -492,13 +493,15 @@ async function runJob(job){
 async function pump(){
   if(running) return; running=true;
   while(queue.length){ const job=queue.shift(); job.state='running'; job.started=Date.now();
-    try{ await runJob(job); job.state='done' }catch(e){ job.state='error'; job.error=String(e.message||e); log('job',job.id,'failed:',job.error) }
+    try{ await (job.scene?scenes.runScene(job):runJob(job)); job.state='done' }catch(e){ job.state='error'; job.error=String(e.message||e); log('job',job.id,'failed:',job.error) }
     job.finished=Date.now(); log('job',job.id,job.state,job.renderSec??'',job.error??'');
     fs.rmSync(`${SHM}/${job.id}`,{recursive:true,force:true});
     const done=[...jobs.values()].filter(j=>j.finished).sort((a,b)=>b.finished-a.finished);
     for(const old of done.slice(KEEP_JOBS)){ jobs.delete(old.id); fs.rmSync(`${JOBS}/${old.id}`,{recursive:true,force:true}) } }
   running=false;
 }
+// ---- /scenes (arona-scene/1) ----
+const scenes=createScenes({ASSETS,PLAYER,JOBS,SHM,INTERNAL,jobs,queue,pump,json,log,readWav,envelope,freeVramMiB,freeDiskMB,freeShmMB,chromium,FONT,vrmModels,vrmCaps,vrmCredit:n=>VRM_CREDIT[n]||null,safeName,MIN_VRAM_MIB,MIN_DISK_MB,MIN_SHM_MB,MAX_PIXELS,MAX_FRAMES});
 // ---- public API ----
 const pub=j=>({id:j.id,state:j.state,character:j.params?.character,bg3d:j.params?.bg3d?.file,live2d:j.params?.live2d,filter:j.params?.filter||undefined,fxInfo:j.fxInfo,room:j.room?{stand:j.room.stand,facingY:j.room.facingY,floorY:j.room.floorY,unitsPerMeter:j.room.unitsPerMeter}:undefined,credit:j.params?.credit||undefined,progress:j.progress??0,frames:j.frames,videoSec:j.videoSec,renderSec:j.renderSec,renderer:j.renderer,bytes:j.bytes,error:j.error});
 http.createServer(async(req,res)=>{
@@ -507,7 +510,7 @@ http.createServer(async(req,res)=>{
     if(req.method==='GET'&&u.pathname==='/health') return json(res,200,{ok:true});
     if(!okKey(req.headers['x-render-key'])) return json(res,401,{error:'unauthorized'});
     if(req.method==='GET'&&u.pathname==='/info'){ const l2=live2dModels(); const vr=vrmModels(), lv=livlivCharacters();
-      return json(res,200,{filters:['blue-night'],freeVramMiB:freeVramMiB(),freeDiskMB:freeDiskMB(),freeShmMB:freeShmMB(),queued:queue.length,running,views:VIEWS,assets:Object.fromEntries(['vrm','audio','bg','anim','bg3d'].map(k=>[k,fs.readdirSync(`${ASSETS}/${k}`)])),animations:Object.fromEntries(animFiles().map(f=>[f,{duration:vrmaDuration(`${ASSETS}/anim/${f}`)}]).filter(([,v])=>v.duration!==null)),live2d:l2,live2dModels:Object.fromEntries(l2.map(m=>[m,live2dCaps(m)]).filter(([,c])=>c!==null)),bg3d:Object.fromEntries(bg3dRooms().map(f=>[f,bg3dCaps(f)]).filter(([,c])=>c!==null)),vrmModels:Object.fromEntries(vr.map(f=>[f,vrmCaps(`${ASSETS}/vrm/${f}`)]).filter(([,c])=>c!==null)),livlivModels:Object.fromEntries(lv.map(id=>[id,livlivCaps(id)]).filter(([,c])=>c!==null))}); }
+      return json(res,200,{scenes:scenes.info(),filters:['blue-night'],freeVramMiB:freeVramMiB(),freeDiskMB:freeDiskMB(),freeShmMB:freeShmMB(),queued:queue.length,running,views:VIEWS,assets:Object.fromEntries(['vrm','audio','bg','anim','bg3d'].map(k=>[k,fs.readdirSync(`${ASSETS}/${k}`)])),animations:Object.fromEntries(animFiles().map(f=>[f,{duration:vrmaDuration(`${ASSETS}/anim/${f}`)}]).filter(([,v])=>v.duration!==null)),live2d:l2,live2dModels:Object.fromEntries(l2.map(m=>[m,live2dCaps(m)]).filter(([,c])=>c!==null)),bg3d:Object.fromEntries(bg3dRooms().map(f=>[f,bg3dCaps(f)]).filter(([,c])=>c!==null)),vrmModels:Object.fromEntries(vr.map(f=>[f,vrmCaps(`${ASSETS}/vrm/${f}`)]).filter(([,c])=>c!==null)),livlivModels:Object.fromEntries(lv.map(id=>[id,livlivCaps(id)]).filter(([,c])=>c!==null))}); }
     if(parts[0]==='live2d'&&parts[2]==='motions') return live2dMotionRoute(req,res,u,parts);
     if(req.method==='PUT'&&parts[0]==='assets'&&parts.length===3){
       const [,kind,name]=parts; if(!EXT[kind]||!safeName(name)||!EXT[kind].includes(path.extname(name).toLowerCase())) return json(res,400,{error:'bad kind/name/extension'});
@@ -537,6 +540,7 @@ http.createServer(async(req,res)=>{
       if(req.method==='GET'&&parts[2]==='video.mp4'){ const f=`${JOBS}/${job.id}/video.mp4`; if(job.state!=='done'||!fs.existsSync(f)) return json(res,409,{error:'not ready'});
         res.writeHead(200,{'content-type':'video/mp4','content-length':fs.statSync(f).size}); return fs.createReadStream(f).pipe(res) }
     }
+    if(parts[0]==='scenes'&&await scenes.route(req,res,u,parts)) return;
     json(res,404,{error:'not found'});
   }catch(e){ log('request error',e); try{json(res,500,{error:'internal'})}catch{} }
 }).listen(PORT,'127.0.0.1',()=>log(`arona-render listening on 127.0.0.1:${PORT} (static ${INTERNAL})`));

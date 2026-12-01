@@ -1,0 +1,245 @@
+// scene-plan: the arona-scene/1 protocol — validation (with the E_SCENE_* codes), timeline resolution, and the per-frame plan.
+// Pure: file-system and model knowledge arrive through `ctx`, so everything here is unit-tested in node without a server.
+import { SCENE_SCHEMA, FACES, LAYOUTS, layoutNames, orientationOf, resolveLayout, layoutProblems, activation, quantize, frameTime, frameCount,
+  HIGHLIGHT_DEFAULTS, NAMEPLATE_DEFAULTS } from './scene-core.mjs';
+
+export const SCENE_LIMITS = { maxActors: 4, maxLines: 60, maxFrames: 1800, maxPixels: 2.2e6, defaultGap: 0.3, resetAfter: 0.25 };
+export const CANVAS_PRESETS = { landscape: { width: 1280, height: 720 }, portrait: { width: 720, height: 1280 } };
+export const DEFAULT_TEMPLATE = { 1: 'solo', 2: 'duo-lr', 3: 'trio', 4: 'quad' };
+
+export class SceneValidationError extends Error {
+  constructor(errors, warnings = []) { super(errors[0].message); this.name = 'SceneValidationError'; this.errors = errors; this.warnings = warnings; this.code = errors[0].code; this.path = errors[0].path; }
+}
+const HTTP = { E_SCENE_QUIET_WINDOW: 503, E_SCENE_BUSY: 429, E_SCENE_RESOURCE: 507 };
+export const httpStatusFor = (code) => HTTP[code] || 400;
+
+const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
+const ID_RE = /^[a-z][a-z0-9_]{0,19}$/, HEX_RE = /^#[0-9a-fA-F]{6}$/, EXPR_RE = /^[A-Za-z0-9_]{1,40}$/;
+
+/** Check a request body against arona-scene/1. ctx: {vrmCaps(name)->{expressions,actions}|null, hasBg(name), audioInfo(name)->{dur,rate}|null (throws Error on a bad WAV),
+ *  safeName(n), limits?}. Returns {scene, warnings}; throws SceneValidationError with every error found (the first one is the headline). */
+export function validateScene(body, ctx) {
+  const L = { ...SCENE_LIMITS, ...(ctx.limits || {}) }, errors = [], warnings = [];
+  const err = (code, path, message) => errors.push({ code, path, message });
+  const warn = (code, path, message) => warnings.push({ code, path, message });
+  const bail = () => { if (errors.length) throw new SceneValidationError(errors, warnings); };
+  if (!isObj(body)) { err('E_SCENE_SCHEMA', '', 'body must be a JSON object'); bail(); }
+  const keysOk = (o, allowed, path) => { let ok = true; for (const k of Object.keys(o)) if (!allowed.includes(k)) { ok = false; err('E_SCENE_SCHEMA', path ? `${path}.${k}` : k, `unknown key "${k}"${path ? ` in ${path}` : ''} (have: ${allowed.join(', ')})`); } return ok; };
+  const num = (v, d, lo, hi, path, code = 'E_SCENE_SCHEMA') => { const x = v === undefined ? d : v; if (typeof x !== 'number' || !Number.isFinite(x) || x < lo || x > hi) { err(code, path, `${path} must be a number in [${lo}, ${hi}]`); return d; } return x; };
+  keysOk(body, ['schema', 'canvas', 'pre', 'post', 'layout', 'background', 'actors', 'timeline', 'highlight', 'nameplate', 'camera', 'gain'], '');
+  if (body.schema !== SCENE_SCHEMA) err('E_SCENE_SCHEMA', 'schema', `schema must be "${SCENE_SCHEMA}"`);
+
+  // ---- canvas ----
+  let canvas = { width: 0, height: 0, fps: 24 };
+  { const c = body.canvas === undefined ? {} : body.canvas;
+    if (!isObj(c)) err('E_SCENE_SCHEMA', 'canvas', 'canvas must be an object');
+    else {
+      keysOk(c, ['orientation', 'width', 'height', 'fps'], 'canvas');
+      const hasW = c.width !== undefined, hasH = c.height !== undefined;
+      if (hasW !== hasH) err('E_SCENE_SCHEMA', 'canvas', 'give both width and height, or neither (orientation picks 1280x720 / 720x1280)');
+      let w, h;
+      if (hasW && hasH) { w = c.width; h = c.height; if (!Number.isInteger(w) || !Number.isInteger(h) || w < 64 || h < 64 || w > 2048 || h > 2048) { err('E_SCENE_SCHEMA', 'canvas', 'width/height must be integers in [64, 2048]'); w = h = 0; } }
+      else { const o = c.orientation === undefined ? 'landscape' : c.orientation; if (!CANVAS_PRESETS[o]) { err('E_SCENE_SCHEMA', 'canvas.orientation', 'orientation must be "landscape" (1280x720) or "portrait" (720x1280)'); w = h = 0; } else ({ width: w, height: h } = CANVAS_PRESETS[o]); }
+      if (w && h && w * h > L.maxPixels) err('E_SCENE_PIXELS', 'canvas', `too many pixels (${w * h} > ${L.maxPixels})`);
+      canvas = { width: w, height: h, fps: num(c.fps, 24, 1, 30, 'canvas.fps') };
+    } }
+  const pre = num(body.pre, 0.6, 0, 10, 'pre'), post = num(body.post, 1, 0, 10, 'post'), gain = num(body.gain, 0.65, 0, 1, 'gain');
+
+  // ---- background (flat colour or an uploaded image; a 3D room is /jobs-only) ----
+  let background = { color: '#20222b' };
+  if (body.background !== undefined) {
+    const b = body.background;
+    if (!isObj(b) || !keysOk(b, ['color', 'image'], 'background')) { if (!isObj(b)) err('E_SCENE_SCHEMA', 'background', 'background must be {color} or {image}'); }
+    else if (b.color !== undefined && b.image !== undefined) err('E_SCENE_SCHEMA', 'background', 'give color or image, not both');
+    else if (b.color !== undefined) { if (typeof b.color !== 'string' || !HEX_RE.test(b.color)) err('E_SCENE_SCHEMA', 'background.color', 'color must be #rrggbb'); else background = { color: b.color }; }
+    else if (b.image !== undefined) { if (typeof b.image !== 'string' || !ctx.safeName(b.image) || !ctx.hasBg(b.image)) err('E_SCENE_SCHEMA', 'background.image', 'unknown bg asset (see /info assets.bg)'); else background = { image: b.image }; }
+  }
+
+  // ---- actors ----
+  const actors = [], seen = new Set();
+  if (!Array.isArray(body.actors) || body.actors.length < 1 || body.actors.length > L.maxActors) err('E_SCENE_ACTOR_COUNT', 'actors', `actors must be an array of 1..${L.maxActors}`);
+  else body.actors.forEach((a, i) => {
+    const p = `actors[${i}]`;
+    if (!isObj(a)) { err('E_SCENE_SCHEMA', p, 'actor must be an object'); return; }
+    keysOk(a, ['id', 'name', 'vrm', 'backend', 'slot', 'pos', 'face', 'scale', 'idle', 'expr'], p);
+    if (typeof a.id !== 'string' || !ID_RE.test(a.id)) err('E_SCENE_ACTOR_DUP', `${p}.id`, `actor id must match ${ID_RE}`);
+    else if (seen.has(a.id)) err('E_SCENE_ACTOR_DUP', `${p}.id`, `duplicate actor id "${a.id}"`);
+    else seen.add(a.id);
+    if (a.backend !== undefined && a.backend !== 'vrm') err('E_SCENE_BACKEND_MIX', `${p}.backend`, `same-scene rendering is VRM only (got backend "${a.backend}"); livliv/live2d actors are not supported in /scenes`);
+    let caps = null;
+    if (typeof a.vrm !== 'string' || !ctx.safeName(a.vrm)) err('E_SCENE_ACTOR_MODEL', `${p}.vrm`, 'vrm must be a model file name from /info vrmModels (with the extension)');
+    else { caps = ctx.vrmCaps(a.vrm); if (!caps) err('E_SCENE_ACTOR_MODEL', `${p}.vrm`, `unknown vrm asset "${a.vrm}"`); }
+    if (a.name !== undefined && (typeof a.name !== 'string' || a.name.length > 24 || /[\u0000-\u001f]/.test(a.name))) err('E_SCENE_SCHEMA', `${p}.name`, 'name must be a string (<=24 chars, no control chars)');
+    if (a.face !== undefined && !FACES.includes(a.face)) err('E_SCENE_SCHEMA', `${p}.face`, `face must be one of ${FACES.join(', ')}`);
+    if (a.slot !== undefined && !Number.isInteger(a.slot)) err('E_SCENE_LAYOUT_SLOTS', `${p}.slot`, 'slot must be an integer (1 = leftmost)');
+    if (a.pos !== undefined) { if (!isObj(a.pos) || !keysOk(a.pos, ['cx', 'footY', 'h', 'z', 'face', 'plate'], `${p}.pos`)) { if (!isObj(a.pos)) err('E_SCENE_SCHEMA', `${p}.pos`, 'pos must be {cx, footY, h, z?}'); } else { num(a.pos.cx, 0.5, 0, 1, `${p}.pos.cx`); num(a.pos.footY, 0.96, 0, 1.2, `${p}.pos.footY`); num(a.pos.h, 0.8, 0.1, 1.5, `${p}.pos.h`); num(a.pos.z, 1, 0, 9, `${p}.pos.z`); } }
+    const scale = a.scale === undefined ? undefined : num(a.scale, 1, 0.3, 2, `${p}.scale`);
+    if (a.idle !== undefined && typeof a.idle !== 'boolean') err('E_SCENE_SCHEMA', `${p}.idle`, 'idle must be true or false');
+    const expr = checkExpr(a.expr, caps, `${p}.expr`, err);
+    actors.push({ id: a.id, name: a.name ?? a.id, vrm: a.vrm, slot: a.slot, pos: a.pos, face: a.face, scale, idle: a.idle !== false, expr, caps });
+  });
+  const byId = new Map(actors.map((a) => [a.id, a]));
+
+  // ---- layout ----
+  let layoutT = null, overrides = {};
+  { const l = body.layout === undefined ? {} : body.layout;
+    if (!isObj(l)) err('E_SCENE_SCHEMA', 'layout', 'layout must be an object');
+    else {
+      keysOk(l, ['template', 'overrides'], 'layout');
+      layoutT = l.template === undefined ? DEFAULT_TEMPLATE[actors.length] || null : l.template;
+      if (layoutT !== null && (typeof layoutT !== 'string' || !LAYOUTS[layoutT])) { err('E_SCENE_LAYOUT_UNKNOWN', 'layout.template', `unknown layout template "${l.template}" (have: ${layoutNames().join(', ')})`); layoutT = null; }
+      if (l.overrides !== undefined) {
+        if (!isObj(l.overrides)) err('E_SCENE_SCHEMA', 'layout.overrides', 'overrides must be an object keyed by actor id');
+        else for (const [id, o] of Object.entries(l.overrides)) {
+          if (!byId.has(id)) { err('E_SCENE_LAYOUT_SLOTS', `layout.overrides.${id}`, `override for unknown actor "${id}"`); continue; }
+          if (!isObj(o) || !keysOk(o, ['cx', 'footY', 'h', 'z', 'face', 'scale', 'plate'], `layout.overrides.${id}`)) { if (!isObj(o)) err('E_SCENE_SCHEMA', `layout.overrides.${id}`, 'override must be an object'); continue; }
+          if (o.cx !== undefined) num(o.cx, 0.5, 0, 1, `layout.overrides.${id}.cx`);
+          if (o.footY !== undefined) num(o.footY, 0.96, 0, 1.2, `layout.overrides.${id}.footY`);
+          if (o.h !== undefined) num(o.h, 0.8, 0.1, 1.5, `layout.overrides.${id}.h`);
+          if (o.z !== undefined) num(o.z, 1, 0, 9, `layout.overrides.${id}.z`);
+          if (o.scale !== undefined) num(o.scale, 1, 0.3, 2, `layout.overrides.${id}.scale`);
+          if (o.face !== undefined && !FACES.includes(o.face)) err('E_SCENE_SCHEMA', `layout.overrides.${id}.face`, `face must be one of ${FACES.join(', ')}`);
+          if (o.plate !== undefined && !['above', 'below'].includes(o.plate)) err('E_SCENE_SCHEMA', `layout.overrides.${id}.plate`, 'plate must be above or below');
+        }
+        overrides = isObj(l.overrides) ? l.overrides : {};
+      }
+    } }
+
+  // ---- highlight / nameplate / camera ----
+  const highlight = { ...HIGHLIGHT_DEFAULTS }, nameplate = { ...NAMEPLATE_DEFAULTS };
+  if (body.highlight !== undefined) {
+    if (!isObj(body.highlight)) err('E_SCENE_SCHEMA', 'highlight', 'highlight must be an object');
+    else { const h = body.highlight; keysOk(h, Object.keys(HIGHLIGHT_DEFAULTS), 'highlight');
+      if (h.enabled !== undefined) { if (typeof h.enabled !== 'boolean') err('E_SCENE_SCHEMA', 'highlight.enabled', 'enabled must be true or false'); else highlight.enabled = h.enabled; }
+      const R = { dim: [0, 1], scaleSpeaker: [0.8, 1.3], scaleOthers: [0.7, 1.2], back: [0, 1], lift: [0, 0.05], ease: [0.01, 2], hold: [0, 3], lead: [0, 1] };
+      for (const [k, [lo, hi]] of Object.entries(R)) if (h[k] !== undefined) highlight[k] = num(h[k], highlight[k], lo, hi, `highlight.${k}`); }
+  }
+  if (body.nameplate !== undefined) {
+    if (!isObj(body.nameplate)) err('E_SCENE_SCHEMA', 'nameplate', 'nameplate must be an object');
+    else { const n = body.nameplate; keysOk(n, Object.keys(NAMEPLATE_DEFAULTS), 'nameplate');
+      if (n.enabled !== undefined) { if (typeof n.enabled !== 'boolean') err('E_SCENE_SCHEMA', 'nameplate.enabled', 'enabled must be true or false'); else nameplate.enabled = n.enabled; }
+      if (n.pos !== undefined) { if (!['auto', 'above', 'below'].includes(n.pos)) err('E_SCENE_SCHEMA', 'nameplate.pos', 'pos must be auto, above or below'); else nameplate.pos = n.pos; }
+      for (const k of ['color', 'activeColor', 'bg', 'activeBg']) if (n[k] !== undefined) { if (typeof n[k] !== 'string' || !HEX_RE.test(n[k])) err('E_SCENE_SCHEMA', `nameplate.${k}`, `${k} must be #rrggbb`); else nameplate[k] = n[k]; }
+      nameplate.fontSize = num(n.fontSize, nameplate.fontSize, 0.01, 0.1, 'nameplate.fontSize');
+      nameplate.opacity = num(n.opacity, nameplate.opacity, 0, 1, 'nameplate.opacity'); nameplate.activeOpacity = num(n.activeOpacity, nameplate.activeOpacity, 0, 1, 'nameplate.activeOpacity'); }
+  }
+  if (body.camera !== undefined) { if (!isObj(body.camera) || !keysOk(body.camera, ['mode'], 'camera')) { if (!isObj(body.camera)) err('E_SCENE_SCHEMA', 'camera', 'camera must be {mode:"fixed"}'); } else if (body.camera.mode !== undefined && body.camera.mode !== 'fixed') err('E_SCENE_SCHEMA', 'camera.mode', 'only camera.mode "fixed" exists in arona-scene/1 MVP (cuts / speaker close-ups are not implemented)'); }
+
+  // ---- timeline ----
+  const lines = [];
+  if (!Array.isArray(body.timeline) || body.timeline.length < 1 || body.timeline.length > L.maxLines) err('E_SCENE_SCHEMA', 'timeline', `timeline must be an array of 1..${L.maxLines} entries`);
+  else {
+    const ids = new Set();
+    body.timeline.forEach((t, i) => {
+      const p = `timeline[${i}]`;
+      if (!isObj(t)) { err('E_SCENE_SCHEMA', p, 'timeline entry must be an object'); return; }
+      keysOk(t, ['id', 'speaker', 'audio', 'duration', 'text', 'start', 'gap', 'expr', 'action'], p);
+      const id = t.id === undefined ? `l${i + 1}` : t.id;
+      if (typeof id !== 'string' || !/^[A-Za-z0-9_]{1,24}$/.test(id) || ids.has(id)) err('E_SCENE_SCHEMA', `${p}.id`, 'id must be unique, [A-Za-z0-9_]{1,24}'); else ids.add(id);
+      const who = byId.get(t.speaker);
+      if ((typeof t.speaker !== 'string' || !who) && !errors.some((e) => e.code === 'E_SCENE_ACTOR_COUNT')) err('E_SCENE_LINE_SPEAKER', `${p}.speaker`, `speaker "${t.speaker}" is not an actor id (have: ${[...byId.keys()].join(', ')})`);
+      let dur = null, rate = null;
+      if ((t.audio === undefined) === (t.duration === undefined)) err('E_SCENE_AUDIO_MISSING', p, 'give exactly one of audio (an uploaded WAV) or duration (a silent line, seconds)');
+      else if (t.audio !== undefined) {
+        if (typeof t.audio !== 'string' || !ctx.safeName(t.audio)) err('E_SCENE_AUDIO_MISSING', `${p}.audio`, 'audio must be an uploaded WAV file name');
+        else { let info = null; try { info = ctx.audioInfo(t.audio); } catch (e) { err('E_SCENE_AUDIO_FORMAT', `${p}.audio`, `${t.audio}: ${e.message}`); info = false; }
+          if (info === null) err('E_SCENE_AUDIO_MISSING', `${p}.audio`, `unknown audio asset "${t.audio}" (PUT /assets/audio/<name>.wav first)`); else if (info) { dur = info.dur; rate = info.rate; if (!(dur > 0)) err('E_SCENE_AUDIO_FORMAT', `${p}.audio`, `${t.audio} has no samples`); } }
+      } else dur = num(t.duration, 1, 0.05, 60, `${p}.duration`);
+      if (t.text !== undefined && (typeof t.text !== 'string' || t.text.length > 200 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(t.text))) err('E_SCENE_SCHEMA', `${p}.text`, 'text must be a string (<=200 chars)');
+      if (t.start !== undefined && t.gap !== undefined) err('E_SCENE_SCHEMA', p, 'give start or gap, not both');
+      if (t.start !== undefined && (typeof t.start !== 'number' || !Number.isFinite(t.start) || t.start < 0 || t.start > 600)) err('E_SCENE_TIME_ORDER', `${p}.start`, 'start must be a number >= 0 (seconds from the first audio sample)');
+      if (t.gap !== undefined && (typeof t.gap !== 'number' || !Number.isFinite(t.gap) || t.gap < -60 || t.gap > 60)) err('E_SCENE_SCHEMA', `${p}.gap`, 'gap must be a number (seconds after the previous line ends)');
+      const expr = checkExpr(t.expr, who?.caps, `${p}.expr`, err);
+      let action = null;
+      if (t.action !== undefined) { if (typeof t.action !== 'string' || (who?.caps && !who.caps.actions.includes(t.action))) err('E_SCENE_MOTION_UNKNOWN', `${p}.action`, `unknown action "${t.action}"${who?.caps ? ` (have: ${who.caps.actions.join(', ')})` : ''}`); else action = t.action; }
+      lines.push({ id, speaker: t.speaker, audio: t.audio ?? null, text: t.text ?? '', dur, rate, startIn: t.start, gapIn: t.gap, expr, action });
+    });
+  }
+  bail();   // everything structural is settled; the checks below need clean actors / lines
+
+  // ---- layout resolution ----
+  const orientation = orientationOf(canvas.width, canvas.height), tpl = layoutT || (actors.every((a) => a.pos) ? 'custom' : null);
+  let place;
+  try { place = resolveLayout(tpl || 'custom', orientation, actors, overrides); }
+  catch (e) { err(e.code || 'E_SCENE_LAYOUT_SLOTS', e.path || 'layout', e.message); bail(); }
+  for (const pr of layoutProblems(place, canvas.width / canvas.height)) err('E_SCENE_LAYOUT_BOUNDS', 'layout', `${pr.id}: ${pr.why}`);
+
+  // ---- time resolution (MVP: one voice at a time) ----
+  const tol = 1 / canvas.fps + 1e-6;
+  let prevEnd = 0, prevStart = 0;
+  lines.forEach((l, i) => {
+    const p = `timeline[${i}]`;
+    let s = l.startIn !== undefined ? l.startIn : prevEnd + (l.gapIn !== undefined ? l.gapIn : (i === 0 ? 0 : L.defaultGap));
+    if (l.startIn !== undefined && i > 0 && s < prevStart - 1e-9) { err('E_SCENE_TIME_ORDER', `${p}.start`, `start ${s}s is before the previous line's start ${prevStart}s: timeline entries must be in time order`); return; }
+    if (s < 0) { err('E_SCENE_TIME_ORDER', p, `line starts at ${s.toFixed(3)}s (< 0): a negative gap on the first line, or a start before the audio begins`); return; }
+    s = quantize(s, canvas.fps);
+    if (i > 0 && s < prevEnd - tol) { err('E_SCENE_OVERLAP_LIMIT', p, `line "${l.id}" starts ${(prevEnd - s).toFixed(2)}s before "${lines[i - 1].id}" ends: overlapping speech (talking over each other) is not supported in /scenes MVP`); return; }
+    l.start = s; l.end = s + l.dur; prevStart = s; prevEnd = Math.max(prevEnd, l.end);
+  });
+  bail();
+  const speechDur = prevEnd, frames = frameCount(pre, speechDur, post, canvas.fps), videoSec = pre + speechDur + post;
+  if (frames > L.maxFrames) err('E_SCENE_DURATION', 'timeline', `too many frames (${frames} > ${L.maxFrames}): ${videoSec.toFixed(1)} s at ${canvas.fps} fps; split the scene or lower fps`);
+  bail();
+
+  const speakersWithLines = new Set(lines.map((l) => l.speaker));
+  for (const a of actors) if (!speakersWithLines.has(a.id)) warn('E_SCENE_ACTOR_SILENT', `actors.${a.id}`, `actor "${a.id}" has no lines (it will only idle)`);
+  const scene = {
+    schema: SCENE_SCHEMA, canvas: { ...canvas, orientation }, pre, post, gain, background, layout: { template: tpl, orientation },
+    actors: actors.map((a) => ({ id: a.id, name: a.name, vrm: a.vrm, idle: a.idle, expr: a.expr, place: place[a.id] })),
+    timeline: lines.map((l) => ({ id: l.id, speaker: l.speaker, audio: l.audio, text: l.text, start: l.start, end: l.end, dur: l.dur, rate: l.rate, expr: l.expr, action: l.action })),
+    highlight, nameplate, speechDur, frames, videoSec: +videoSec.toFixed(3),
+  };
+  return { scene, warnings };
+}
+
+function checkExpr(e, caps, path, err) {
+  if (e === undefined) return {};
+  if (!isObj(e)) { err('E_SCENE_SCHEMA', path, 'expr must be an object {expressionId: weight 0..1}'); return {}; }
+  const out = {};
+  for (const [id, w] of Object.entries(e).slice(0, 20)) {
+    if (!EXPR_RE.test(id) || (caps && !caps.expressions.includes(id))) { err('E_SCENE_EXPR_UNKNOWN', `${path}.${id}`, `unknown expression "${id}"${caps ? ` (have: ${caps.expressions.join(', ')})` : ''}`); continue; }
+    if (typeof w !== 'number' || !Number.isFinite(w) || w < 0 || w > 1) { err('E_SCENE_SCHEMA', `${path}.${id}`, 'expression weight must be a number in [0, 1]'); continue; }
+    out[id] = w;
+  }
+  return out;
+}
+
+/** Per-frame plan. envelopes: {actorId: (t)=>0..1} (each from that speaker's own track). Stateless: frame(i) depends on i only. */
+export function buildFramePlan(scene, envelopes) {
+  const { fps, } = scene.canvas, pre = scene.pre, R = SCENE_LIMITS.resetAfter;
+  const per = new Map(scene.actors.map((a) => [a.id, { a, lines: scene.timeline.filter((l) => l.speaker === a.id), events: [] }]));
+  for (const st of per.values()) {
+    const { a, lines, events } = st;
+    events.push({ t: -Infinity, map: { ...a.expr } });                       // the actor's default face
+    lines.forEach((l, k) => {
+      events.push({ t: l.start, map: { ...a.expr, ...l.expr } });
+      const next = lines[k + 1]?.start ?? Infinity;
+      if (l.end + R < next) events.push({ t: l.end + R, map: { ...a.expr } }); // back to the default face shortly after the line (unless the next line starts first)
+    });
+    events.sort((x, y) => x.t - y.t);
+  }
+  const idxAt = (st, t) => { let k = 0; for (let j = 0; j < st.events.length; j++) if (st.events[j].t <= t + 1e-9) k = j; else break; return k; };
+  const frame = (i) => {
+    const t = frameTime(i, fps, pre), tp = i === 0 ? -Infinity : frameTime(i - 1, fps, pre), out = {};
+    let speaker = null, best = 0.5;
+    for (const [id, st] of per) {
+      const a = activation(st.lines, t, scene.highlight);
+      if (a > best) { best = a; speaker = id; }
+      const f = { mouth: Math.max(0, Math.min(1, (envelopes[id] ? envelopes[id](t) : 0) * scene.gain)), hl: a };
+      const k = idxAt(st, t);
+      if (i === 0 || k !== idxAt(st, tp)) f.expr = st.events[k].map;
+      const acts = st.lines.filter((l) => l.action && l.start <= t + 1e-9 && l.start > tp + 1e-9).map((l) => l.action);
+      if (acts.length) f.acts = acts;
+      out[id] = f;
+    }
+    return { i, t, speaker, actors: out };
+  };
+  return { frames: scene.frames, fps, pre, frame };
+}
+
+/** Rough numbers for /scenes/validate. Software-rendered runs are 10-100x slower and say nothing about the 3090. */
+export function estimate(scene) {
+  const n = scene.actors.length;
+  return { frames: scene.frames, videoSec: scene.videoSec, estSec: Math.round(7 + 20 + scene.frames * (0.065 + 0.012 * (n - 1))), estVramMiB: 460 + 150 * (n - 1),
+    note: 'estSec/estVramMiB extrapolate /jobs logs (0.056-0.076 s/frame single actor) and are not measurements of /scenes on the 3090' };
+}

@@ -1,0 +1,155 @@
+// scenes: POST /scenes — several VRM characters in ONE WebGL scene (one Chromium, one renderer, one camera), arona-scene/1.
+// Mounted by server.mjs through createScenes(deps); /jobs is untouched. Everything not tied to the server's internals
+// lives in scene-plan.mjs / audio-mix.mjs / ./scene-core.mjs and is unit-tested in node.
+import fs from 'node:fs'; import crypto from 'node:crypto'; import { execFile } from 'node:child_process';
+import { validateScene, buildFramePlan, estimate, SceneValidationError, httpStatusFor, SCENE_LIMITS, CANVAS_PRESETS } from './scene-plan.mjs';
+import { wavInfo, buildTracks, writeWav } from './audio-mix.mjs';
+import { layoutNames, LAYOUTS, SCENE_SCHEMA } from './scene-core.mjs';
+
+const RESOURCE_PER_EXTRA_ACTOR_MIB = 150;   // estimated, not measured on the 3090 (design doc 6.3: +100..250 MiB per extra VRM sharing one context)
+export const vramGateMiB = (base, n) => base + RESOURCE_PER_EXTRA_ACTOR_MIB * (n - 1);
+
+/** "HH:MM-HH:MM" in China time (UTC+8) -> {from, to} minutes, or null for '' (no quiet window) */
+export function parseQuiet(s) {
+  if (!s) return null; const m = /^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/.exec(s.trim()); if (!m) return null;
+  return { from: +m[1] * 60 + +m[2], to: +m[3] * 60 + +m[4], text: s.trim() };
+}
+/** seconds to wait if `now` (Date) is inside the window, else 0 */
+export function quietWait(q, now = new Date()) {
+  if (!q) return 0; const cst = (now.getUTCHours() * 60 + now.getUTCMinutes() + 480) % 1440;
+  const inside = q.from <= q.to ? cst >= q.from && cst < q.to : cst >= q.from || cst < q.to;
+  if (!inside) return 0; const left = ((q.to - cst + 1440) % 1440) * 60 - now.getUTCSeconds(); return Math.max(1, left);
+}
+
+export function createScenes(d) {
+  const { ASSETS, PLAYER, JOBS, SHM, INTERNAL, jobs, queue, pump, json, log, readWav, envelope, freeVramMiB, freeDiskMB, freeShmMB, chromium, FONT, vrmModels, vrmCaps, vrmCredit, safeName,
+    MIN_VRAM_MIB, MIN_DISK_MB, MIN_SHM_MB, MAX_PIXELS, MAX_FRAMES } = d;
+  const env = d.env || process.env;
+  const quiet = parseQuiet(env.SCENES_QUIET === undefined ? '08:55-09:30' : env.SCENES_QUIET);
+  const frameTimeoutMs = +(env.SCENE_FRAME_TIMEOUT_MS || 30000), loadTimeoutMs = +(env.SCENE_LOAD_TIMEOUT_MS || 180000);
+  const totalTimeoutMs = (frames) => Math.max(+(env.SCENE_TOTAL_TIMEOUT_MIN_S || 300) * 1000, frames * 4000);
+  const maxActors = Math.min(SCENE_LIMITS.maxActors, +(env.SCENES_MAX_ACTORS || SCENE_LIMITS.maxActors));
+  const ctx = {
+    vrmCaps: (n) => { try { return fs.existsSync(`${ASSETS}/vrm/${n}`) ? vrmCaps(`${ASSETS}/vrm/${n}`) : null; } catch { return null; } },
+    hasBg: (n) => fs.existsSync(`${ASSETS}/bg/${n}`),
+    audioInfo: (n) => (fs.existsSync(`${ASSETS}/audio/${n}`) ? wavInfo(`${ASSETS}/audio/${n}`) : null),
+    safeName, limits: { maxFrames: MAX_FRAMES, maxPixels: MAX_PIXELS, maxActors },
+  };
+  const err = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+
+  function info() {
+    return { schema: SCENE_SCHEMA, enabled: true, backends: ['vrm'], maxActors, maxLines: SCENE_LIMITS.maxLines, maxFrames: MAX_FRAMES, maxPixels: MAX_PIXELS,
+      layouts: Object.fromEntries(layoutNames().map((n) => [n, { slots: { landscape: LAYOUTS[n].landscape.length, portrait: LAYOUTS[n].portrait.length }, doc: LAYOUTS[n].doc }])),
+      canvasPresets: CANVAS_PRESETS, overlap: 'unsupported', camera: ['fixed'], quiet: quiet ? [quiet.text + ' CST'] : [],
+      vramGateMiB: Object.fromEntries([1, 2, 3, 4].filter((n) => n <= maxActors).map((n) => [n, vramGateMiB(MIN_VRAM_MIB, n)])),
+      endpoints: ['POST /scenes', 'POST /scenes/validate', 'GET /scenes/<id>', 'GET /scenes/<id>/video.mp4'] };
+  }
+
+  const pub = (j) => ({ id: j.id, kind: 'scene', state: j.state, progress: j.progress ?? 0, frames: j.frames, videoSec: j.videoSec, renderSec: j.renderSec, renderer: j.renderer, bytes: j.bytes,
+    actors: j.scene?.actors.map((a) => ({ id: a.id, vrm: a.vrm })), credit: j.credit || undefined, warnings: j.warnings?.length ? j.warnings : undefined, error: j.error, code: j.errorCode, textures: j.disposeInfo });
+  const planView = (scene) => ({ ...estimate(scene), canvas: scene.canvas, layout: scene.layout, actors: scene.actors.map((a) => ({ id: a.id, vrm: a.vrm, place: a.place })),
+    timeline: scene.timeline.map((l) => ({ id: l.id, speaker: l.speaker, start: +l.start.toFixed(3), end: +l.end.toFixed(3) })), speechSec: +scene.speechDur.toFixed(3) });
+
+  async function readBody(req, res) { let body = ''; for await (const c of req) { body += c; if (body.length > 1e6) { json(res, 413, { error: 'body too large', code: 'E_SCENE_SCHEMA' }); return null; } } return body; }
+  const fail = (res, e) => {
+    if (e instanceof SceneValidationError) return json(res, httpStatusFor(e.code), { error: e.message, code: e.code, path: e.path, errors: e.errors, warnings: e.warnings });
+    return json(res, httpStatusFor(e.code), { error: String(e.message || e), code: e.code || 'E_SCENE_SCHEMA' });
+  };
+
+  async function route(req, res, u, parts) {
+    if (parts[0] !== 'scenes') return false;
+    if (req.method === 'POST' && (parts.length === 1 || (parts.length === 2 && parts[1] === 'validate'))) {
+      const body = await readBody(req, res); if (body === null) return true;
+      let parsed; try { parsed = JSON.parse(body || '{}'); } catch (e) { fail(res, err('E_SCENE_SCHEMA', 'body is not valid JSON')); return true; }
+      let v; try { v = validateScene(parsed, ctx); } catch (e) { fail(res, e); return true; }
+      if (parts.length === 2) { json(res, 200, { ok: true, warnings: v.warnings, plan: planView(v.scene) }); return true; }
+      const wait = quietWait(quiet);
+      if (wait) { res.setHeader('retry-after', String(wait)); json(res, 503, { error: `scene rendering is paused during ${quiet.text} CST (the configured quiet window)`, code: 'E_SCENE_QUIET_WINDOW', retryAfter: wait }); return true; }
+      const n = v.scene.actors.length, vram = freeVramMiB();
+      if (vram >= 0 && vram < vramGateMiB(MIN_VRAM_MIB, n)) { json(res, 507, { error: `insufficient free VRAM: ${vram} MiB (need ${vramGateMiB(MIN_VRAM_MIB, n)} for ${n} actors)`, code: 'E_SCENE_RESOURCE' }); return true; }
+      if (freeDiskMB() < MIN_DISK_MB) { json(res, 507, { error: `insufficient free disk: ${freeDiskMB()} MB (need ${MIN_DISK_MB})`, code: 'E_SCENE_RESOURCE' }); return true; }
+      if (queue.length >= 5) { json(res, 429, { error: 'queue full', code: 'E_SCENE_BUSY' }); return true; }
+      const job = { id: crypto.randomBytes(6).toString('hex'), state: 'queued', scene: v.scene, warnings: v.warnings, created: Date.now(), frames: v.scene.frames, videoSec: v.scene.videoSec };
+      jobs.set(job.id, job); queue.push(job); pump();
+      json(res, 202, { ...pub(job), plan: planView(v.scene) }); return true;
+    }
+    if (parts.length >= 2 && req.method === 'GET') {
+      const job = jobs.get(parts[1]); if (!job || !job.scene) { json(res, 404, { error: 'no such scene', code: 'E_SCENE_SCHEMA' }); return true; }
+      if (parts.length === 2) { json(res, 200, pub(job)); return true; }
+      if (parts[2] === 'video.mp4' && parts.length === 3) { const f = `${JOBS}/${job.id}/video.mp4`; if (job.state !== 'done' || !fs.existsSync(f)) { json(res, 409, { error: 'not ready' }); return true; }
+        res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': fs.statSync(f).size }); fs.createReadStream(f).pipe(res); return true; }
+    }
+    json(res, 404, { error: 'not found' }); return true;
+  }
+
+  // ---- running a scene ----
+  const withTimeout = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(err('E_SCENE_TIMEOUT', `${what} timed out after ${Math.round(ms / 1000)} s`)), ms); })]).finally(() => clearTimeout(t)); };
+  const launchOptions = () => ({ ...(env.ARONA_CHROMIUM_PATH ? { executablePath: env.ARONA_CHROMIUM_PATH } : {}),
+    args: env.ARONA_CHROMIUM_ARGS ? env.ARONA_CHROMIUM_ARGS.split(/\s+/).filter(Boolean) : ['--use-gl=angle', '--use-angle=gl-egl', '--enable-gpu', '--ignore-gpu-blocklist', '--no-sandbox', '--disable-gpu-sandbox'] });
+  const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 24 }, (e, so, se) => (e ? reject(new Error(`${cmd}: ${String(se || e.message).slice(-300)}`)) : resolve(so))));
+
+  let drawtextOk = null;
+  const hasDrawtext = async () => { if (drawtextOk === null) drawtextOk = /\bdrawtext\b/.test(await run(env.FFMPEG || 'ffmpeg', ['-hide_banner', '-filters']).catch(() => '')); return drawtextOk; };
+
+  async function runScene(job) {
+    const sc = job.scene, W = sc.canvas.width, H = sc.canvas.height, fps = sc.canvas.fps, n = sc.actors.length;
+    const dir = `${JOBS}/${job.id}`, fr = `${SHM}/${job.id}`; fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(fr, { recursive: true });
+    let browser = null, ok = false;
+    try {
+      const vram = freeVramMiB(); if (vram >= 0 && vram < vramGateMiB(MIN_VRAM_MIB, n)) throw err('E_SCENE_RESOURCE', `insufficient free VRAM: ${vram} MiB (need ${vramGateMiB(MIN_VRAM_MIB, n)})`);
+      const disk = freeDiskMB(); if (disk < MIN_DISK_MB) throw err('E_SCENE_RESOURCE', `insufficient free disk: ${disk} MB (need ${MIN_DISK_MB})`);
+      const shm = freeShmMB(); if (shm < MIN_SHM_MB) throw err('E_SCENE_RESOURCE', `insufficient free /dev/shm: ${shm} MB (need ${MIN_SHM_MB})`);
+      // 1. audio: every line's samples onto its speaker's track and the mix; each speaker's mouth envelope comes from its own track
+      const lines = sc.timeline.map((l) => { if (!l.audio) return { speaker: l.speaker, start: l.start }; const w = readWav(`${ASSETS}/audio/${l.audio}`); return { speaker: l.speaker, start: l.start, x: w.x, rate: w.rate }; });
+      const T = buildTracks(lines, sc.actors.map((a) => a.id), sc.speechDur + 0.05), envs = {};
+      for (const a of sc.actors) envs[a.id] = envelope({ x: T.tracks[a.id], rate: T.rate });
+      const mixPath = `${fr}/mix.wav`; writeWav(mixPath, T.mix, T.rate);
+      job.warnings = [...(job.warnings || [])];
+      const plan = buildFramePlan(sc, envs), frames = plan.frames; job.frames = frames; job.videoSec = sc.videoSec;
+      // 2. the page
+      const q = new URLSearchParams({ w: W, h: H }); if (sc.background.image) q.set('bg', `/assets/bg/${sc.background.image}`); else q.set('bgc', sc.background.color);
+      browser = await chromium.launch(launchOptions());
+      const page = await browser.newPage({ viewport: { width: W, height: H } }); const cdp = await page.context().newCDPSession(page);
+      page.on('pageerror', (e) => log('scene', job.id, 'pageerror', String(e).slice(0, 300)));
+      await page.goto(`http://127.0.0.1:${INTERNAL}/render-scene.html?${q}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => window.sceneReady || window.err, null, { timeout: loadTimeoutMs });
+      const pe = await page.evaluate(() => window.err); if (pe) throw err('E_SCENE_LAYER_FAILED', 'page: ' + pe);
+      const spec = { canvas: { width: W, height: H }, actors: sc.actors.map((a) => ({ id: a.id, name: a.name, url: `/assets/vrm/${a.vrm}`, idle: a.idle, place: a.place })), highlight: sc.highlight, nameplate: sc.nameplate };
+      const init = await withTimeout(page.evaluate((s) => window.initScene(s), spec), loadTimeoutMs, 'loading the VRMs');
+      job.renderer = await page.evaluate(() => window.renderer()); job.init = init;
+      // 3. frames, with a clock for the whole loop and one for each frame (a hung page.evaluate must not hold the runner for ever)
+      const t0 = Date.now(), deadline = t0 + totalTimeoutMs(frames), logFrames = env.SCENES_FRAMELOG ? [] : null;
+      for (let i = 0; i < frames; i++) {
+        if (Date.now() > deadline) throw err('E_SCENE_TIMEOUT', `scene exceeded its ${Math.round(totalTimeoutMs(frames) / 1000)} s budget at frame ${i}/${frames}`);
+        const f = plan.frame(i);
+        const applied = await withTimeout(page.evaluate((p) => window.stepScene(p), { dt: 1 / fps, actors: f.actors }), frameTimeoutMs, `frame ${i} (step)`);
+        const r = await withTimeout(cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 90 }), frameTimeoutMs, `frame ${i} (screenshot)`);
+        fs.writeFileSync(`${fr}/${String(i).padStart(5, '0')}.jpg`, Buffer.from(r.data, 'base64')); job.progress = +((i + 1) / frames).toFixed(3);
+        if (logFrames) logFrames.push({ i, t: +f.t.toFixed(4), speaker: f.speaker, sent: Object.fromEntries(Object.entries(f.actors).map(([id, a]) => [id, { mouth: +a.mouth.toFixed(4), hl: +a.hl.toFixed(4) }])), applied });
+      }
+      job.renderSec = +((Date.now() - t0) / 1000).toFixed(1);
+      if (logFrames) fs.writeFileSync(`${dir}/frames.jsonl`, logFrames.map((x) => JSON.stringify(x)).join('\n') + '\n');
+      job.disposeInfo = await withTimeout(page.evaluate(() => window.disposeScene()), 20000, 'disposing the scene').catch((e) => ({ error: String(e.message || e) }));
+      // 4. one soundtrack, credit burnt in as /jobs does
+      const credits = [...new Set(sc.actors.map((a) => vrmCredit(a.vrm)).filter(Boolean))]; job.credit = credits.join(' | ') || undefined;
+      const out = `${dir}/video.mp4`, total = sc.videoSec, ff = ['-v', 'error', '-y', '-framerate', String(fps), '-i', `${fr}/%05d.jpg`, '-i', mixPath];
+      let vf = null;
+      if (job.credit && FONT && !(await hasDrawtext())) {   // the credit is a licence condition: never dropped silently
+        if (!env.SCENES_ALLOW_NO_DRAWTEXT) throw err('E_SCENE_RESOURCE', 'ffmpeg has no drawtext filter, so the model credit cannot be burnt in (dev only: SCENES_ALLOW_NO_DRAWTEXT=1)');
+        job.warnings.push({ code: 'E_SCENE_CREDIT_SKIPPED', path: 'credit', message: 'dev run: ffmpeg without drawtext, credit not burnt in' }); job.credit = undefined; }
+      if (job.credit && FONT) { const tf = `${fr}/credit.txt`; fs.writeFileSync(tf, job.credit); const base = Math.max(10, Math.round(Math.min(W, H) / 36)); const units = [...job.credit].reduce((m, ch) => m + (ch.codePointAt(0) > 0x2e80 ? 1 : 0.55), 0); const fs_ = Math.max(9, Math.min(base, Math.floor((W * 0.94) / Math.max(units, 1))));
+        vf = `drawtext=fontfile=${FONT}:textfile=${tf}:fontcolor=white@0.92:fontsize=${fs_}:x=${Math.round(fs_ * 0.8)}:y=h-th-${Math.round(fs_ * 0.8)}:box=1:boxcolor=black@0.5:boxborderw=${Math.round(fs_ * 0.4)}`; }
+      const dly = Math.round(sc.pre * 1000);
+      ff.push('-filter_complex', `${vf ? `[0:v]${vf}[v];` : ''}[1:a]adelay=${dly}|${dly},apad[a]`, '-map', vf ? '[v]' : '0:v', '-map', '[a]', '-c:a', 'aac', '-b:a', '128k');
+      ff.push('-t', total.toFixed(3), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '20', '-movflags', '+faststart', out);
+      await run(env.FFMPEG || 'ffmpeg', ff);
+      job.bytes = fs.statSync(out).size; ok = true;
+    } catch (e) { job.errorCode = e.code || 'E_SCENE_LAYER_FAILED'; throw e; }
+    finally {
+      if (browser) await browser.close().catch(() => {});
+      fs.rmSync(fr, { recursive: true, force: true });
+      if (!ok) fs.rmSync(dir, { recursive: true, force: true });   // a failed scene leaves nothing on the root disk
+    }
+  }
+  return { route, info, runScene, ctx, quiet };
+}
