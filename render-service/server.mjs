@@ -21,12 +21,119 @@ const live2dDir=name=>`${PLAYER}/Resources/${name}`;
 const live2dModelFile=name=>`${live2dDir(name)}/${name}.model3.json`;
 const live2dConfig=name=>{ try{ return JSON.parse(fs.readFileSync(`${live2dDir(name)}/${name}.config.json`,'utf8')) }catch{ return null } };
 const live2dModels=()=>{ try{ return fs.readdirSync(`${PLAYER}/Resources`).filter(d=>{ try{ return fs.statSync(live2dModelFile(d)).isFile() }catch{ return false } }) }catch{ return [] } };
+// ---- Live2D motion upload/delete -------------------------------------------------------------
+// Only *motions* can be added through the API; nothing else under Resources/<model>/ is ever written.
+// A motion = motions/<alias>.motion3.json + an entry in <Model>.config.json "motions" (the render page
+// reads that alias table at load, model3.json is never touched). Motions added through the API are
+// recorded in Resources/<model>/.uploaded_motions.json; only those may be deleted/overwritten.
+const L2D_MOTION_MAX=2e6, L2D_UPLOAD_CAP=64, L2D_BAK_KEEP=5;
+const l2dSidecarFile=m=>`${live2dDir(m)}/.uploaded_motions.json`;
+const l2dSidecar=m=>{ try{ const o=JSON.parse(fs.readFileSync(l2dSidecarFile(m),'utf8')); return o&&typeof o==='object'&&!Array.isArray(o)?o:{} }catch{ return {} } };
+const writeAtomic=(file,data)=>{ const tmp=`${file}.${process.pid}.tmp`; try{ fs.writeFileSync(tmp,data); fs.renameSync(tmp,file) }catch(e){ try{ fs.rmSync(tmp,{force:true}) }catch{} throw e } };
+// Parameter / part ids the model really has (from its .cdi3.json); null when it cannot be read.
+function l2dKnownIds(model){ try{ const mj=JSON.parse(fs.readFileSync(live2dModelFile(model),'utf8')); const di=mj?.FileReferences?.DisplayInfo; if(typeof di!=='string') return null;
+  const f=path.normalize(path.join(live2dDir(model),di)); if(!f.startsWith(live2dDir(model)+path.sep)) return null;
+  const c=JSON.parse(fs.readFileSync(f,'utf8')); return { params:new Set((c.Parameters||[]).map(p=>p.Id)), parts:new Set((c.Parts||[]).map(p=>p.Id)) } }catch{ return null } }
+// Strict motion3.json check. Throws Error(message) => 400. Returns {meta, warnings}.
+function checkMotion3(text,known){
+  let m; try{ m=JSON.parse(text) }catch{ throw new Error('not valid JSON') }
+  const fin=x=>typeof x==='number'&&Number.isFinite(x);
+  if(!m||typeof m!=='object'||Array.isArray(m)||m.Version!==3) throw new Error('not a motion3.json (Version must be 3)');
+  const me=m.Meta; if(!me||typeof me!=='object'||Array.isArray(me)) throw new Error('Meta missing');
+  if(!fin(me.Duration)||me.Duration<=0||me.Duration>120) throw new Error('Meta.Duration must be a number in (0,120]');
+  if(!fin(me.Fps)||me.Fps<=0||me.Fps>240) throw new Error('Meta.Fps must be a number in (0,240]');
+  if(typeof me.Loop!=='boolean') throw new Error('Meta.Loop must be a boolean');
+  if(!Array.isArray(m.Curves)||!m.Curves.length||m.Curves.length>2000) throw new Error('Curves must be a non-empty array (<=2000)');
+  if(me.CurveCount!==m.Curves.length) throw new Error(`Meta.CurveCount (${me.CurveCount}) != Curves.length (${m.Curves.length})`);
+  let seg=0, pt=0; const unknown=new Set();
+  m.Curves.forEach((c,ci)=>{ const w=`Curves[${ci}]`;
+    if(!c||typeof c!=='object') throw new Error(`${w}: not an object`);
+    if(!['Parameter','PartOpacity','Model'].includes(c.Target)) throw new Error(`${w}.Target must be Parameter, PartOpacity or Model`);
+    if(typeof c.Id!=='string'||!c.Id||c.Id.length>128||/[\u0000-\u001f]/.test(c.Id)) throw new Error(`${w}.Id must be a non-empty string`);
+    const S=c.Segments; if(!Array.isArray(S)||S.length<2||S.length>200000||!S.every(fin)) throw new Error(`${w}.Segments must be an array of finite numbers (>=2)`);
+    pt++; let i=2; while(i<S.length){ const t=S[i]; seg++;
+      if(t===1){ if(i+7>S.length) throw new Error(`${w}.Segments: truncated bezier segment`); pt+=3; i+=7 }
+      else if(t===0||t===2||t===3){ if(i+3>S.length) throw new Error(`${w}.Segments: truncated segment`); pt+=1; i+=3 }
+      else throw new Error(`${w}.Segments: bad segment type ${t}`) }
+    if(known&&c.Target==='Parameter'&&!known.params.has(c.Id)) unknown.add(c.Id);
+    if(known&&c.Target==='PartOpacity'&&!known.parts.has(c.Id)) unknown.add(`part:${c.Id}`) });
+  // the Cubism loader sizes its arrays from these Meta counters, so they must be right
+  if(me.TotalSegmentCount!==seg) throw new Error(`Meta.TotalSegmentCount (${me.TotalSegmentCount}) != actual ${seg}`);
+  if(me.TotalPointCount!==pt) throw new Error(`Meta.TotalPointCount (${me.TotalPointCount}) != actual ${pt}`);
+  const warnings=[]; if(!known) warnings.push('could not read the model\'s .cdi3.json: curve ids not verified');
+  if(unknown.size) warnings.push(`curve ids not found in the model (ignored by the renderer): ${[...unknown].slice(0,20).join(', ')}${unknown.size>20?' ...':''}`);
+  return { meta:{duration:me.Duration,fps:me.Fps,loop:me.Loop,curves:m.Curves.length}, warnings };
+}
+// Handles /live2d/<model>/motions[/<alias>]: GET list, PUT upload (raw body = motion3.json), DELETE.
+async function live2dMotionRoute(req,res,u,parts){
+  const model=parts[1], alias=parts[3], isItem=parts.length===4;
+  if(parts.length>4) return json(res,404,{error:'not found'});
+  if(!/^[A-Za-z0-9_-]{1,40}$/.test(model)) return json(res,400,{error:'bad model name'});
+  if(isItem&&!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(alias)) return json(res,400,{error:'bad motion alias (letters, digits, underscore; must start with a letter; <=40)'});
+  const m=req.method; if(!(m==='GET'&&!isItem)&&!(isItem&&(m==='PUT'||m==='DELETE'))) return json(res,405,{error:'method not allowed'});
+  if(!live2dModels().includes(model)) return json(res,404,{error:'unknown live2d model'});
+  const dir=live2dDir(model), cfgPath=`${dir}/${model}.config.json`, mDir=`${dir}/motions`, scPath=l2dSidecarFile(model);
+  let body=null;
+  if(m==='PUT'){ // consume the body first (also when we are about to refuse it, so the client gets a clean reply)
+    const chunks=[]; let n=0, over=false; for await(const c of req){ n+=c.length; if(n>L2D_MOTION_MAX){ over=true; chunks.length=0; if(n>16e6){ req.destroy(); break } } else if(!over) chunks.push(c) }
+    if(over) return json(res,413,{error:`motion file too large (max ${L2D_MOTION_MAX} bytes)`});
+    body=Buffer.concat(chunks); if(!body.length) return json(res,400,{error:'empty body (send the motion3.json as the raw request body)'});
+  }
+  let cfgText; try{ cfgText=fs.readFileSync(cfgPath,'utf8') }catch{ return json(res,409,{error:'model has no config.json (alias table)'}) }
+  let cfg; try{ cfg=JSON.parse(cfgText) }catch{ return json(res,500,{error:'config.json is not valid JSON'}) }
+  if(!cfg||typeof cfg!=='object'||Array.isArray(cfg)) return json(res,500,{error:'config.json has an unexpected shape'});
+  if(cfg.motions===undefined) cfg.motions={}; if(!cfg.motions||typeof cfg.motions!=='object'||Array.isArray(cfg.motions)) return json(res,500,{error:'config.json "motions" has an unexpected shape'});
+  const sidecar=l2dSidecar(model), mine=isItem&&Object.hasOwn(sidecar,alias), inCfg=isItem&&Object.hasOwn(cfg.motions,alias);
+  if(m==='GET') return json(res,200,{model,cap:L2D_UPLOAD_CAP,uploadedCount:Object.keys(sidecar).length,
+    motions:Object.entries(cfg.motions).map(([a,v])=>({alias:a,file:v?.file,loop:!!v?.loop,uploaded:Object.hasOwn(sidecar,a),...(Object.hasOwn(sidecar,a)?{bytes:sidecar[a].bytes,at:sidecar[a].at}:{})}))});
+  const mFile=`${mDir}/${alias}.motion3.json`, relFile=`motions/${alias}.motion3.json`;
+  const backupConfig=()=>{ const ts=new Date().toISOString().replace(/[-:.]/g,'').replace('Z',''), pre=`${model}.config.json.bak-`;
+    fs.writeFileSync(`${dir}/${pre}${ts}`,cfgText);
+    const olds=fs.readdirSync(dir).filter(f=>f.startsWith(pre)).sort(); for(const f of olds.slice(0,Math.max(0,olds.length-L2D_BAK_KEEP))) fs.rmSync(`${dir}/${f}`,{force:true}) };
+  const undo=[]; const rollback=()=>{ for(const f of undo.reverse()){ try{ f() }catch(e){ log('l2d motion rollback step failed',String(e)) } } };
+  const prevSc=fs.existsSync(scPath)?fs.readFileSync(scPath):null;
+  const putSidecar=sc=>{ if(Object.keys(sc).length) writeAtomic(scPath,JSON.stringify(sc,null,2)+'\n'); else fs.rmSync(scPath,{force:true}); undo.push(()=>{ if(prevSc) writeAtomic(scPath,prevSc); else fs.rmSync(scPath,{force:true}) }) };
+  if(m==='DELETE'){
+    if(!mine) return inCfg?json(res,403,{error:'native motion (not uploaded through the API): refusing to delete'}):json(res,404,{error:'no such motion'});
+    try{
+      backupConfig();
+      const prevMotion=fs.existsSync(mFile)?fs.readFileSync(mFile):null;
+      delete cfg.motions[alias]; writeAtomic(cfgPath,JSON.stringify(cfg,null,2)+'\n'); undo.push(()=>writeAtomic(cfgPath,cfgText));
+      if(Object.hasOwn(JSON.parse(fs.readFileSync(cfgPath,'utf8')).motions||{},alias)) throw new Error('config.json still has the alias after write');
+      const rest={...sidecar}; delete rest[alias]; putSidecar(rest);
+      if(prevMotion){ fs.rmSync(mFile,{force:true}); undo.push(()=>{ fs.mkdirSync(mDir,{recursive:true}); writeAtomic(mFile,prevMotion) }) }
+      try{ fs.rmdirSync(mDir) }catch{} // only succeeds when empty
+    }catch(e){ rollback(); log('l2d motion delete failed',String(e)); return json(res,500,{error:'delete failed, changes rolled back'}) }
+    log('l2d motion deleted',model,alias); return json(res,200,{ok:true,model,alias,deleted:true,uploadedCount:Object.keys(sidecar).length-1});
+  }
+  // PUT
+  if(freeDiskMB()<MIN_DISK_MB) return json(res,507,{error:'disk low'});
+  const ow=/^(1|true|yes)$/i.test(u.searchParams.get('overwrite')||''); const lq=u.searchParams.get('loop');
+  if(lq!==null&&!/^(true|false)$/i.test(lq)) return json(res,400,{error:'loop must be true or false'});
+  let chk; try{ chk=checkMotion3(body.toString('utf8'),l2dKnownIds(model)) }catch(e){ return json(res,400,{error:'motion rejected: '+String(e.message||e)}) }
+  if(inCfg&&!mine) return json(res,403,{error:'a native motion with this alias exists; refusing to replace it'});
+  if(!mine&&fs.existsSync(mFile)) return json(res,403,{error:'motions/ already has an untracked file of that name'});
+  if(mine&&!ow) return json(res,409,{error:'motion already exists (send overwrite=1 to replace it)'});
+  if(!mine&&Object.keys(sidecar).length>=L2D_UPLOAD_CAP) return json(res,409,{error:`upload cap reached (${L2D_UPLOAD_CAP} motions per model); delete some first`});
+  const loop=lq===null?chk.meta.loop:/^true$/i.test(lq);
+  try{
+    backupConfig();
+    const prevMotion=fs.existsSync(mFile)?fs.readFileSync(mFile):null; fs.mkdirSync(mDir,{recursive:true});
+    writeAtomic(mFile,body); undo.push(()=>{ if(prevMotion) writeAtomic(mFile,prevMotion); else { fs.rmSync(mFile,{force:true}); try{ fs.rmdirSync(mDir) }catch{} } });
+    cfg.motions[alias]={file:relFile,loop}; writeAtomic(cfgPath,JSON.stringify(cfg,null,2)+'\n'); undo.push(()=>writeAtomic(cfgPath,cfgText));
+    if(JSON.parse(fs.readFileSync(cfgPath,'utf8')).motions?.[alias]?.file!==relFile) throw new Error('config.json verify failed');
+    putSidecar({...sidecar,[alias]:{file:relFile,bytes:body.length,sha256:crypto.createHash('sha256').update(body).digest('hex'),at:new Date().toISOString()}});
+  }catch(e){ rollback(); log('l2d motion upload failed',String(e)); return json(res,500,{error:'upload failed, changes rolled back'}) }
+  log('l2d motion uploaded',model,alias,body.length,'bytes',mine?'(overwrite)':'');
+  return json(res,200,{ok:true,model,alias,file:relFile,loop,bytes:body.length,duration:chk.meta.duration,fps:chk.meta.fps,curves:chk.meta.curves,overwritten:!!mine,warnings:chk.warnings,uploadedCount:Object.keys(sidecar).length+(mine?0:1)});
+}
 // Capability discovery: what a Live2D model supports (motions + loop flags,
 // expressions, outfits), read from its <Model>.config.json at request time.
 // An agent reads /info to learn the aliases instead of guessing them;
 // nothing about a model's capabilities is hardcoded here.
 const live2dCaps=name=>{ const cfg=live2dConfig(name); if(!cfg) return null;
-  return { motions:Object.entries(cfg.motions||{}).map(([alias,v])=>({alias,loop:!!v.loop})),
+  const up=l2dSidecar(name);
+  return { motions:Object.entries(cfg.motions||{}).map(([alias,v])=>({alias,loop:!!v.loop,uploaded:Object.hasOwn(up,alias)})),
            expressions:Object.keys(cfg.expressions||{}),
            outfits:Array.isArray(cfg.outfits)?cfg.outfits.slice():[] };
 };
@@ -154,7 +261,10 @@ const livlivCaps=id=>{ try{ const m=JSON.parse(fs.readFileSync(`${PLAYER}/charac
 // `credit` is fixed server-side per room, like Live2D's: the request cannot override or disable it.
 const bg3dGlb=name=>`${ASSETS}/bg3d/${name}`;
 const bg3dCfgName=name=>name.replace(/\.glb$/i,'')+'.bg.json';
-const readBg3dConfig=name=>{ const f=bg3dGlb(bg3dCfgName(name)); if(!fs.existsSync(f)) return null;
+// BG3D_CONFIG_DIR (optional): a directory whose <room>.bg.json wins over the one beside the GLB (a second instance trying a
+// configuration on the same assets)
+const BG3D_CFG_DIR=process.env.BG3D_CONFIG_DIR||null;
+const readBg3dConfig=name=>{ const own=BG3D_CFG_DIR?path.join(BG3D_CFG_DIR,bg3dCfgName(name)):null; const f=own&&fs.existsSync(own)?own:bg3dGlb(bg3dCfgName(name)); if(!fs.existsSync(f)) return null;
   let raw; try{ raw=JSON.parse(fs.readFileSync(f,'utf8')) }catch(e){ throw new Error(`bg3d config ${bg3dCfgName(name)} is not valid JSON: ${e.message}`) }
   return checkBg3dConfig(raw) };
 // what /info says of a room: its configuration as read, and the camera and lights the GLB itself declares (JSON chunk only)
@@ -163,7 +273,7 @@ function bg3dCaps(name){
   let config=null, error; try{ config=readBg3dConfig(name) }catch(e){ error=String(e.message||e) }
   const cam=(j.cameras||[]).find(c=>c.type==='perspective'||c.perspective)?.perspective;
   const lights=(j.extensions?.KHR_lights_punctual?.lights||[]).map(l=>({name:l.name,type:l.type,intensity:l.intensity}));
-  return {bytes:fs.statSync(file).size, config, configFile:config?bg3dCfgName(name):null, views:Object.keys(config?.views||{}), ...(error?{error}:{}), credit:config?.credit||null,
+  return {bytes:fs.statSync(file).size, config, configFile:config?bg3dCfgName(name):null, views:Object.keys(config?.views||{}), anchors:Object.keys(config?.anchors||{}), ...(error?{error}:{}), credit:config?.credit||null,
     glb:{generator:j.asset?.generator||null, nodes:(j.nodes||[]).length, meshes:(j.meshes||[]).length, extensionsRequired:j.extensionsRequired||[],
       camera:cam?{yfovDeg:+(cam.yfov*180/Math.PI).toFixed(3),aspect:cam.aspectRatio??null}:null, lights}};
 }
@@ -222,14 +332,31 @@ function validate(b){
   // otherwise the service's plain presets
   let roomCfg=null; // read once here, because view and viewTimeline are resolved while the job is built; the checks of bg3d itself follow below
   if(b.bg3d&&typeof b.bg3d==='string'&&safeName(b.bg3d)&&/\.glb$/i.test(b.bg3d)&&fs.existsSync(bg3dGlb(b.bg3d))) roomCfg=readBg3dConfig(b.bg3d)||{};
-  // Optional post-processing filter (VRM only). "blue-night" or {preset, bloom, dof, grade, outline, bgBlur, sparkle}: each strength is a
+  // Optional post-processing filter (VRM only). "blue-night" or {preset, bloom, dof, dofRange, grade, outline, bgBlur, sparkle}: each strength is a
   // multiplier of the preset (1 = preset, 0 = that effect off). Absent/null/false = the old pipeline, untouched.
-  const FILTERS=['blue-night'], FILTER_KEYS=['preset','bloom','dof','grade','outline','bgBlur','sparkle'];
+  const FILTERS=['blue-night'], FILTER_KEYS=['preset','bloom','dof','dofRange','grade','outline','bgBlur','sparkle'];
   const parseFilter=f=>{ if(f===undefined||f===null||f===false) return null; const o=typeof f==='string'?{preset:f}:f;
     if(!o||typeof o!=='object'||Array.isArray(o)) throw new Error('filter must be a preset name or an object');
     for(const k of Object.keys(o)) if(!FILTER_KEYS.includes(k)) throw new Error(`unknown filter key "${k}" (have: ${FILTER_KEYS.join(', ')})`);
     const preset=o.preset===undefined?'blue-night':o.preset; if(!FILTERS.includes(preset)) throw new Error(`unknown filter preset "${preset}" (have: ${FILTERS.join(', ')})`);
     const r={preset}; for(const k of FILTER_KEYS.slice(1)) if(o[k]!==undefined) r[k]=num(o[k],1,0,2,`filter.${k}`); return r };
+  const MOVE_EASE=['linear','in','out','inout'];
+  const parseMove=m=>{ if(m===undefined||m===null) return []; if(!Array.isArray(m)) throw new Error('move must be an array of {t, x, z, y, yaw}');
+    const ks=m.slice(0,200).map(k=>{ if(!k||typeof k!=='object') throw new Error('move entries are {t, x, z, y, yaw}');
+      for(const n of Object.keys(k)) if(!['t','x','y','z','yaw','at','ease'].includes(n)) throw new Error(`unknown move key "${n}" (have: t, x, y, z, yaw, at, ease)`);
+      // `at`: a named place of the room (its bg.json `anchors`); x / z are then metres from it, y and yaw default to the anchor's
+      let an=null; if(k.at!==undefined&&k.at!==null){ const as=roomCfg?.anchors; if(!b.bg3d) throw new Error('move.at (a named place) needs a bg3d room');
+        if(typeof k.at!=='string'||!as||!Object.hasOwn(as,k.at)) throw new Error(`unknown move.at "${k.at}" for bg3d room ${b.bg3d}${as&&Object.keys(as).length?` (have: ${Object.keys(as).join(', ')})`:' (this room defines no anchors)'}`); an=as[k.at] }
+      const ease=k.ease===undefined||k.ease===null?'linear':k.ease; if(!MOVE_EASE.includes(ease)) throw new Error(`move.ease must be one of ${MOVE_EASE.join(', ')}`);
+      const yaw=k.yaw==='auto'?null:k.yaw===undefined||k.yaw===null?(an&&an.yaw!==undefined?an.yaw:null):num(k.yaw,0,-360,360,'move.yaw');
+      return {t:num(k.t,0,-10,120,'move.t'),x:num(k.x,0,-50,50,'move.x'),y:num(k.y,an?an.y:0,-1,3,'move.y'),z:num(k.z,0,-50,50,'move.z'),yaw,...(an?{ax:an.x,az:an.z}:{}),...(ease==='linear'?{}:{ease})} }).sort((a,c)=>a.t-c.t);
+    if(ks.some(k=>k.ax!==undefined)) return ks; // with a named place the page works the "auto" headings out: only it knows where the character stands in the room
+    // "auto" heading: toward the next key; standing still (or the last key) keeps the heading before it; none before: 0 (facing the default camera)
+    let last=0; for(let i=0;i<ks.length;i++){ const k=ks[i], n=ks[i+1];
+      if(k.yaw===null){ const dx=n?n.x-k.x:0, dz=n?n.z-k.z:0; k.yaw=Math.hypot(dx,dz)>1e-6?+(Math.atan2(dx,dz)*180/Math.PI).toFixed(3):last }
+      last=k.yaw }
+    return ks };
+  const followOf=(k,o)=>{ const f=o&&o.follow!==undefined?o.follow:k.follow; return f===undefined||f===null?{}:{follow:f===true?1:f===false?0:num(f,0,0,1,'viewTimeline.follow')} };
   const presetView=name=>{ if(b.bg3d){ if(!roomCfg) throw new Error('unknown bg3d asset (a .glb under assets/bg3d, see /info bg3d)'); return roomView(name,roomCfg.views,b.bg3d) } const v=Object.hasOwn(VIEWS,name)?VIEWS[name]:undefined; if(!v) throw new Error(`unknown view "${name}" (have: ${Object.keys(VIEWS).join(', ')})`); return v };
   const j={ vrm:b.vrm?String(b.vrm):null, character:b.character?String(b.character):null, live2d:b.live2d?String(b.live2d):null, motion:b.motion?String(b.motion):null, credit:b.credit===undefined?undefined:b.credit, audio:b.audio?String(b.audio):null, bg:b.bg?String(b.bg):null, bgColor:b.bgColor?String(b.bgColor):null, bg3d:b.bg3d?String(b.bg3d):null, ambSet:b.amb!==undefined, dirSet:b.dir!==undefined,
     filter:parseFilter(b.filter),
@@ -241,7 +368,7 @@ function validate(b){
     // {x,y,zoom,pitch} object, same as `view`. The latest entry whose t has
     // passed wins (an immediate cut, no interpolation); before the first
     // entry the base `view` applies. Same time base as timeline/actions.
-    viewTimeline:Array.isArray(b.viewTimeline)?b.viewTimeline.slice(0,200).map(k=>{ const v=typeof k.view==='string'?presetView(k.view):k.view; const o=v||{}; return {t:num(k.t,0,-10,120,'viewTimeline.t'),x:num(o.x,0,-2,2,'viewTimeline.x'),y:num(o.y,0,-2,2,'viewTimeline.y'),zoom:num(o.zoom,1,0.2,5,'viewTimeline.zoom'),pitch:num(o.pitch,0,-60,60,'viewTimeline.pitch'),yaw:num(o.yaw,0,-180,180,'viewTimeline.yaw'),gaze:num(o.gaze,1,0,1,'viewTimeline.gaze'),lens:num(o.lens,1,1,4,'viewTimeline.lens')} }).sort((a,c)=>a.t-c.t):[],
+    viewTimeline:Array.isArray(b.viewTimeline)?b.viewTimeline.slice(0,200).map(k=>{ const v=typeof k.view==='string'?presetView(k.view):k.view; const o=v||{}; return {t:num(k.t,0,-10,120,'viewTimeline.t'),x:num(o.x,0,-2,2,'viewTimeline.x'),y:num(o.y,0,-2,2,'viewTimeline.y'),zoom:num(o.zoom,1,0.2,5,'viewTimeline.zoom'),pitch:num(o.pitch,0,-60,60,'viewTimeline.pitch'),yaw:num(o.yaw,0,-180,180,'viewTimeline.yaw'),gaze:num(o.gaze,1,0,1,'viewTimeline.gaze'),lens:num(o.lens,1,1,4,'viewTimeline.lens'),...followOf(k,typeof k.view==='string'?null:o)} }).sort((a,c)=>a.t-c.t):[],
     timeline:Array.isArray(b.timeline)?b.timeline.slice(0,500).map(k=>({t:num(k.t,0,-10,120,'timeline.t'),e:Object.fromEntries(Object.entries(k.e||{}).slice(0,20).map(([id,w])=>{ if(!/^[A-Za-z0-9_]{1,40}$/.test(id)) throw new Error('bad expression id'); return [id,num(w,1,0,1,'weight')] }))})).sort((a,c)=>a.t-c.t):[],
     actions:Array.isArray(b.actions)?b.actions.slice(0,200).map(a=>{ if(b.live2d){ if(typeof a.name!=='string'||!/^[A-Za-z0-9_]{1,40}$/.test(a.name)) throw new Error('bad live2d action (must be a motion alias)'); } else if(!ACTIONS.includes(a.name)) throw new Error('bad action'); return {t:num(a.t,0,-10,120,'actions.t'),name:a.name} }).sort((a,c)=>a.t-c.t):[],
     // .vrma clips on a timeline (VRM only): each starts at t (seconds from
@@ -249,7 +376,12 @@ function validate(b){
     // length; a later clip overrides the one playing, and when none is
     // playing the idle resumes. Expressions (timeline) and lip-sync stack
     // with clips — they drive the face, clips drive the body.
-    animations:Array.isArray(b.animations)?b.animations.slice(0,200).map(a=>{ if(typeof a.file!=='string'||!safeName(a.file)||!/\.vrma$/i.test(a.file)) throw new Error('bad animation file'); return {file:a.file,t:num(a.t,0,-10,120,'animations.t')} }).sort((a,c)=>a.t-c.t):[] };
+    animations:Array.isArray(b.animations)?b.animations.slice(0,200).map(a=>{ if(typeof a.file!=='string'||!safeName(a.file)||!/\.vrma$/i.test(a.file)) throw new Error('bad animation file'); const loop=a.loop===undefined||a.loop===null||a.loop===false?undefined:a.loop===true?true:num(a.loop,1,0.01,1000,'animations.loop'); if(a.layer!==undefined&&a.layer!==null&&a.layer!=='upper') throw new Error('animations.layer must be "upper" (or absent)'); return {file:a.file,t:num(a.t,0,-10,120,'animations.t'),...(loop===undefined?{}:{loop}),...(a.layer==='upper'?{layer:'upper'}:{})} }).sort((a,c)=>a.t-c.t):[],
+    // Walking (VRM only, optional): `move` [{t, x, z, yaw?}] — where the character is at t (metres from where it stands: x to its
+    // left = screen right in the default view, z forward = toward the default camera) and which way it faces (degrees, positive
+    // turning to its left; "auto" or absent = along the way to the next key, kept when it does not move). Linear between
+    // keys, held outside them. `follow` (0..1, or true = 1): the camera goes along by that share. Absent: nothing changes.
+    move:parseMove(b.move), follow:(f=>f===undefined||f===null||f===false?0:f===true?1:num(f,0,0,1,'follow'))(b.follow!==undefined?b.follow:(b.view&&typeof b.view==='object'?b.view.follow:undefined)) };
   if(j.filter&&!j.vrm) throw new Error('filter is for vrm jobs only (character and live2d pages have their own renderers)');
   if(j.width*j.height>MAX_PIXELS) throw new Error(`too many pixels (max ${MAX_PIXELS})`);
   if((!!j.vrm)+(!!j.character)+(!!j.live2d)!==1) throw new Error('give exactly one of vrm, character or live2d');
@@ -288,6 +420,8 @@ function validate(b){
   if(j.audio&&(!safeName(j.audio)||!fs.existsSync(`${ASSETS}/audio/${j.audio}`))) throw new Error('unknown audio asset');
   if(j.bg&&(!safeName(j.bg)||!fs.existsSync(`${ASSETS}/bg/${j.bg}`))) throw new Error('unknown bg asset');
   if(j.animations.length&&!j.vrm) throw new Error('animations need a vrm job');
+  if((j.move.length||j.follow||j.viewTimeline.some(k=>k.follow))&&!j.vrm) throw new Error('move / follow need a vrm job');
+  if(!j.move.length&&(j.follow||j.viewTimeline.some(k=>k.follow))) throw new Error('follow needs move (the camera follows the character\'s move)');
   for(const a of j.animations) if(!fs.existsSync(`${ASSETS}/anim/${a.file}`)) throw new Error(`unknown animation asset "${a.file}"`);
   if(j.bgColor&&!/^#[0-9a-fA-F]{6}$/.test(j.bgColor)) throw new Error('bgColor must be #rrggbb');
   if(!j.audio&&!j.duration) throw new Error('give audio or duration');
@@ -306,11 +440,12 @@ async function runJob(job){
   const q=new URLSearchParams({w:p.width,h:p.height,amb:String(p.amb),vx:p.view.x,vy:p.view.y,zoom:p.view.zoom,pitch:p.view.pitch,yaw:p.view.yaw,gaze:p.view.gaze,lens:p.view.lens,idle:p.idle?'1':'0'});
   if(p.vrm) q.set('vrm',`/assets/vrm/${p.vrm}`); else if(!isL2d) q.set('model',`/characters/${p.character}/`);
   if(p.dir!==null) q.set('dir',String(p.dir)); if(p.bg) q.set('bg',`/assets/bg/${p.bg}`); else if(p.bgColor) q.set('bgc',p.bgColor);
-  if(p.bg3d){ q.set('bg3d',`/assets/bg3d/${p.bg3d.file}`); q.set('bg3dcfg',JSON.stringify(Object.fromEntries(Object.entries(p.bg3d.config).filter(([k])=>k!=='views')))); // views were resolved into the job's numbers here; // amb/dir override the room's character lights only when the request gave them
+  if(p.bg3d){ q.set('bg3d',`/assets/bg3d/${p.bg3d.file}`); q.set('bg3dcfg',JSON.stringify(Object.fromEntries(Object.entries(p.bg3d.config).filter(([k])=>k!=='views'&&k!=='anchors')))); // views were resolved into the job's numbers here; // amb/dir override the room's character lights only when the request gave them
     if(p.ambSet) q.set('camb',String(p.amb)); if(p.dirSet&&p.dir!==null) q.set('cdir',String(p.dir)) }
   if(p.filter) q.set('fx',JSON.stringify(p.filter));
   if(p.animations.length){ q.set('anims',JSON.stringify(p.animations)); q.set('pre',String(p.pre)) }
   if(p.viewTimeline.length) q.set('viewtl',JSON.stringify(p.viewTimeline));
+  if(p.move.length){ q.set('move',JSON.stringify(p.move)); q.set('pre',String(p.pre)); if(p.follow) q.set('follow',String(p.follow)) }
   const browser=await chromium.launch({args:['--use-gl=angle','--use-angle=gl-egl','--enable-gpu','--ignore-gpu-blocklist','--no-sandbox','--disable-gpu-sandbox']});
   try{
     const page=await browser.newPage({viewport:{width:p.width,height:p.height}}); const cdp=await page.context().newCDPSession(page);
@@ -341,6 +476,9 @@ async function runJob(job){
       fs.writeFileSync(`${fr}/${String(i).padStart(5,'0')}.jpg`,Buffer.from(r.data,'base64')); job.progress=+((i+1)/frames).toFixed(3);
     }
     job.renderSec=+((Date.now()-t0)/1000).toFixed(1);
+    if(!isL2d&&p.vrm){ // what the page knew only after drawing: the filter's focus distance, the stand refitted to the canvas
+      if(p.filter) job.fxInfo=await page.evaluate(()=>window.fxInfo||null).catch(()=>job.fxInfo);
+      if(p.bg3d) job.room=await page.evaluate(()=>window.roomInfo()).catch(()=>job.room) }
   } finally { await browser.close().catch(()=>{}) }
   const out=`${dir}/video.mp4`, ff=['-v','error','-y','-framerate',String(p.fps),'-i',`${fr}/%05d.jpg`];
   let vf=null; if(p.credit&&FONT){ const tf=`${dir}/credit.txt`; fs.writeFileSync(tf,p.credit); const base=Math.max(10,Math.round(Math.min(p.width,p.height)/36)); const units=[...p.credit].reduce((n,ch)=>n+(ch.codePointAt(0)>0x2e80?1:0.55),0); const fs_=Math.max(9,Math.min(base,Math.floor((p.width*0.94)/Math.max(units,1)))); // shrink to fit width; keep the right corner (LivLiv mark) free
@@ -362,7 +500,7 @@ async function pump(){
   running=false;
 }
 // ---- public API ----
-const pub=j=>({id:j.id,state:j.state,character:j.params?.character,bg3d:j.params?.bg3d?.file,live2d:j.params?.live2d,filter:j.params?.filter||undefined,fxInfo:j.fxInfo,credit:j.params?.credit||undefined,progress:j.progress??0,frames:j.frames,videoSec:j.videoSec,renderSec:j.renderSec,renderer:j.renderer,bytes:j.bytes,error:j.error});
+const pub=j=>({id:j.id,state:j.state,character:j.params?.character,bg3d:j.params?.bg3d?.file,live2d:j.params?.live2d,filter:j.params?.filter||undefined,fxInfo:j.fxInfo,room:j.room?{stand:j.room.stand,facingY:j.room.facingY,floorY:j.room.floorY,unitsPerMeter:j.room.unitsPerMeter}:undefined,credit:j.params?.credit||undefined,progress:j.progress??0,frames:j.frames,videoSec:j.videoSec,renderSec:j.renderSec,renderer:j.renderer,bytes:j.bytes,error:j.error});
 http.createServer(async(req,res)=>{
   try{
     const u=new URL(req.url,'http://x'), parts=u.pathname.split('/').filter(Boolean);
@@ -370,6 +508,7 @@ http.createServer(async(req,res)=>{
     if(!okKey(req.headers['x-render-key'])) return json(res,401,{error:'unauthorized'});
     if(req.method==='GET'&&u.pathname==='/info'){ const l2=live2dModels(); const vr=vrmModels(), lv=livlivCharacters();
       return json(res,200,{filters:['blue-night'],freeVramMiB:freeVramMiB(),freeDiskMB:freeDiskMB(),freeShmMB:freeShmMB(),queued:queue.length,running,views:VIEWS,assets:Object.fromEntries(['vrm','audio','bg','anim','bg3d'].map(k=>[k,fs.readdirSync(`${ASSETS}/${k}`)])),animations:Object.fromEntries(animFiles().map(f=>[f,{duration:vrmaDuration(`${ASSETS}/anim/${f}`)}]).filter(([,v])=>v.duration!==null)),live2d:l2,live2dModels:Object.fromEntries(l2.map(m=>[m,live2dCaps(m)]).filter(([,c])=>c!==null)),bg3d:Object.fromEntries(bg3dRooms().map(f=>[f,bg3dCaps(f)]).filter(([,c])=>c!==null)),vrmModels:Object.fromEntries(vr.map(f=>[f,vrmCaps(`${ASSETS}/vrm/${f}`)]).filter(([,c])=>c!==null)),livlivModels:Object.fromEntries(lv.map(id=>[id,livlivCaps(id)]).filter(([,c])=>c!==null))}); }
+    if(parts[0]==='live2d'&&parts[2]==='motions') return live2dMotionRoute(req,res,u,parts);
     if(req.method==='PUT'&&parts[0]==='assets'&&parts.length===3){
       const [,kind,name]=parts; if(!EXT[kind]||!safeName(name)||!EXT[kind].includes(path.extname(name).toLowerCase())) return json(res,400,{error:'bad kind/name/extension'});
       if(freeDiskMB()<MIN_DISK_MB) return json(res,507,{error:'disk low'});

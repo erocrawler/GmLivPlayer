@@ -31,10 +31,12 @@ try{ anims=JSON.parse(q.get('anims')||'[]') }catch(e){ anims=[] }
 let viewtl=[];
 try{ viewtl=JSON.parse(q.get('viewtl')||'[]') }catch(e){ viewtl=[] }
 function viewAt(t){ let v=null; for(const e of viewtl){ if(e.t<=t) v=e; else break } return v }
+const follow0=+(q.get('follow')||0); let moves=[], follow=follow0; const hooks=[];
+try{ moves=JSON.parse(q.get('move')||'[]') }catch(e){ moves=[] }
 const pre=+(q.get('pre')||0);
 let clock=0, curT=-pre; // t of the frame about to render (clock counts from job start; pre counts down to audio start)
 let mixer=null, clips=[];
-function activeClipAt(t){ let idx=-1; for(let i=0;i<clips.length;i++){ const c=clips[i]; if(c.t<=t&&t<c.t+c.duration) idx=i } return idx }
+function activeClipAt(t){ let idx=-1; for(let i=0;i<clips.length;i++){ const c=clips[i]; if((c.t<=t||c.opening)&&t<c.t+c.duration) idx=i } return idx }
 // 3D room (job `bg3d`): a GLB drawn in the same scene as the character; the file's own camera is the origin of the view
 // (VrmBody.setRoom / src/room.ts). Its configuration was read and checked by the service and arrives as JSON. The room
 // is set before the character loads so the first frame already has it, and `ready` only goes up after both are in.
@@ -59,15 +61,33 @@ try{
     const loader=new GLTFLoader();
     loader.register(parser=>new VRMAnimationLoaderPlugin(parser));
     mixer=new THREE.AnimationMixer(vrm.scene);
+    // `layer: "upper"` (optional): the clip only moves the bones above the hips and plays ON TOP of whatever holds the body
+    // (a seated loop, a walk, the idle) instead of replacing it: a wave while sitting. It has its own mixer, written after
+    // the body's, and is blended in by hand (a mixer blends a part-weight action with a stale snapshot, not with this frame)
+    const LOWER=new Set(['hips','leftUpperLeg','leftLowerLeg','leftFoot','leftToes','rightUpperLeg','rightLowerLeg','rightFoot','rightToes'].map(n=>vrm.humanoid.getNormalizedBoneNode(n)?.name).filter(Boolean));
+    const BONES=new Map(Object.values(vrm.humanoid.normalizedHumanBones||{}).filter(b=>b&&b.node).map(b=>[b.node.name,b.node]));
+    const mixer2=anims.some(a=>a.layer)?new THREE.AnimationMixer(vrm.scene):null;
     for(const a of anims){
       const gltf=await loader.loadAsync(`/assets/anim/${a.file}`);
       const va=gltf.userData.vrmAnimations?.[0];
       if(!va) throw new Error(`no VRM animation in ${a.file}`);
       const clip=createVRMAnimationClip(va,vrm);
-      const action=mixer.clipAction(clip);
+      let nodes=null;
+      if(a.layer){ clip.tracks=clip.tracks.filter(t=>{ const i=t.name.lastIndexOf('.'), n=t.name.slice(0,i); return t.name.slice(i)==='.quaternion'&&BONES.has(n)&&!LOWER.has(n) });
+        nodes=clip.tracks.map(t=>BONES.get(t.name.slice(0,t.name.lastIndexOf('.')))) }
+      const action=(a.layer?mixer2:mixer).clipAction(clip);
       action.setLoop(THREE.LoopOnce); action.clampWhenFinished=true; action.stop();
-      clips.push({file:a.file,t:a.t,duration:clip.duration,clip,action});
+      // `loop` (optional): a number plays the clip that many times over (fractions too: 2.5 = two and a half cycles); true
+      // repeats it until the next entry starts (crossfading into it) or the job ends. Absent: once, as before. `cycle` is
+      // the clip's own length, `duration` how long this entry holds the bones
+      const i=anims.indexOf(a), next=anims.slice(i+1).find(n=>!n.layer===!a.layer); // a layer does not end the body clip under it
+      const span=a.loop===true?(next?next.t-a.t+0.3:Infinity):(typeof a.loop==='number'&&a.loop>0?a.loop*clip.duration:clip.duration);
+      clips.push({file:a.file,t:a.t,duration:span,cycle:clip.duration,looped:!!a.loop,clip,action,nodes,snap:nodes&&nodes.map(()=>new THREE.Quaternion())});
     }
+    // The clip in force at the first frame (the last one of its layer whose t is 0 or earlier) is the opening pose: it holds
+    // its own first frame through the pre-roll and starts at full weight, so a job that opens on a clip at t=0 does not
+    // show the default standing pose sliding into it. (A negative t is not needed; one still works.)
+    for(const nodesLayer of [false,true]){ const own=clips.filter(c=>!!c.nodes===nodesLayer&&c.t<=0); if(own.length) own[own.length-1].opening=true }
     // runs inside VrmBody.render(), after the pose is written to the bones
     // and before the model updates: the clip overrides the pose's bones for
     // the tracks it has, the idle keeps the rest (breath, blink, eyes).
@@ -77,18 +97,20 @@ try{
     // and a clip ending eases back to idle. Weights and per-action times
     // are set from the frame time (curT), so the render stays deterministic.
     const FADE = 0.3;
-    body.onBeforeRender = () => {
+    hooks.push(() => {
       const weightAt = (c, t) => {
-        const dt = t - c.t;
+        const dt = c.opening ? Math.max(0, t - c.t) : t - c.t;
         if (dt < 0 || dt >= c.duration) return 0;
-        return Math.min(dt / FADE, (c.duration - dt) / FADE, 1);
+        return Math.min(c.opening ? 1 : dt / FADE, (c.duration - dt) / FADE, 1);
       };
+      const timeAt = (c, t) => { const dt = c.opening ? Math.max(0, t - c.t) : t - c.t; return c.looped ? dt % c.cycle : dt; };
       let any = false;
       for (const c of clips) {
+        if (c.nodes) continue;
         const w = weightAt(c, curT);
         if (w > 0) {
           if (!c.playing) { c.action.play(); c.playing = true; }
-          c.action.time = curT - c.t;
+          c.action.time = timeAt(c, curT);
           c.action.setEffectiveWeight(w);
           any = true;
         } else if (c.playing) {
@@ -96,9 +118,67 @@ try{
         }
       }
       if (any) mixer.update(0);
-    };
+      for (const c of clips) {
+        if (!c.nodes) continue;
+        const w = weightAt(c, curT);
+        c.nodes.forEach((n, i) => c.snap[i].copy(n.quaternion));   // this frame's pose under the layer
+        if (w > 0) {
+          if (!c.playing) { c.action.play(); c.playing = true; }
+          c.action.time = timeAt(c, curT);
+          c.action.setEffectiveWeight(1); mixer2.update(0);
+          c.nodes.forEach((n, i) => n.quaternion.copy(c.snap[i].slerp(n.quaternion, w)));
+        } else if (c.playing) {
+          c.action.stop(); c.playing = false;                        // stop() writes back the pose it was started on: undo
+          c.nodes.forEach((n, i) => n.quaternion.copy(c.snap[i]));
+        }
+      }
+    });
   }
-  window.step=(mouth,dt)=>{ curT=clock-pre; const v=viewAt(curT); if(v){ player.view.x=v.x; player.view.y=v.y; player.view.zoom=v.zoom; player.view.pitch=v.pitch; player.view.yaw=v.yaw; player.view.gaze=v.gaze; if(bg3d) body.setRoomLens(v.lens||1) } player.params.mouthOpen=Math.max(0,Math.min(1,mouth)); player.params.vowel=0; player.draw(dt); clock+=dt; return 1 };
+  // Walking (job `move`): the character's place and heading over time, on top of where the view / the room put it. The
+  // service resolved the keys to numbers: [{t, x, z, yaw}], x / z in metres in the character's own starting frame (x to
+  // its left = screen right in the default view, z forward = toward the default camera), yaw in degrees (positive: turning
+  // to its left). The place is linear between keys (a constant speed, so a walk cycle's stride can be matched) and held
+  // outside them; the heading is the key's, eased in over the first TURN seconds after it. `follow` (0..1, the job's or a
+  // viewTimeline entry's) moves the camera along by that share of the character's displacement (1: the character keeps
+  // its spot in the frame and the world slides by). Without `move` none of this runs.
+  if(moves.length){
+    const vrm=body.getVRM(), TURN=0.4, D=Math.PI/180;
+    const cfg=bg3d?body.roomConfig():null, hM=cfg?cfg.stand.characterHeightM:1.35; // metres -> the model's own units, by how tall it stands
+    const unit=hM?body.gauge.height/hM:1;
+    const wrap=a=>((a+180)%360+360)%360-180;
+    // keys at a named place of the room (`at`: the service sent the anchor's room coordinates as ax / az, file units, and
+    // left x / z as metres from it): into the character's own frame, from where it actually stands (the stand point is
+    // refitted to the canvas on the first frame). "auto" headings of such a job are worked out here, as the service does
+    const EASE={in:k=>k*k,out:k=>k*(2-k),inout:k=>k*k*(3-2*k)};
+    let keys=moves, keysFor='';
+    const resolve=()=>{ if(!moves.some(k=>k.ax!==undefined)) return moves;
+      const info=body.roomInfo(), id=info.stand.join(',')+','+info.facingY; if(id===keysFor) return keys;
+      const [sx,,sz]=info.stand, c=Math.cos(info.facingY), s=Math.sin(info.facingY), upm=cfg.unitsPerMeter;
+      keys=moves.map(k=>k.ax===undefined?{...k}:{...k,x:((k.ax-sx)*c-(k.az-sz)*s)/upm+k.x,z:((k.ax-sx)*s+(k.az-sz)*c)/upm+k.z});
+      let last=0; for(let i=0;i<keys.length;i++){ const k=keys[i], n=keys[i+1];
+        if(k.yaw===null){ const dx=n?n.x-k.x:0, dz=n?n.z-k.z:0; k.yaw=Math.hypot(dx,dz)>1e-6?Math.atan2(dx,dz)/D:last } last=k.yaw }
+      keysFor=id; return keys };
+    const moveAt=t=>{ const moves=resolve(); let i=-1; for(let k=0;k<moves.length;k++){ if(moves[k].t<=t) i=k; else break }
+      if(i<0) return {x:moves[0].x,y:moves[0].y||0,z:moves[0].z,yaw:moves[0].yaw};
+      const a=moves[i], n=moves[i+1], k0=n?Math.min(1,(t-a.t)/Math.max(1e-6,n.t-a.t)):0, k=a.ease&&EASE[a.ease]?EASE[a.ease](k0):k0;
+      const prev=i>0?moves[i-1].yaw:a.yaw, u=Math.min(1,(t-a.t)/TURN), e=u*u*(3-2*u);
+      return {x:n?a.x+(n.x-a.x)*k:a.x, y:n?(a.y||0)+((n.y||0)-(a.y||0))*k:(a.y||0), z:n?a.z+(n.z-a.z)*k:a.z, yaw:prev+wrap(a.yaw-prev)*e} };
+    window.moveAt=moveAt;
+    let camOff=new THREE.Vector3(), camAt=null, rotAt=null, rotBy=0; const off=new THREE.Vector3();
+    hooks.push(()=>{
+      const m=moveAt(curT), ch=vrm.scene;
+      if(rotAt!==null&&ch.rotation.y===rotAt) ch.rotation.y-=rotBy; // the plain framing never resets the heading (a room does, every frame): take ours back out
+      const phi=ch.rotation.y-body.gauge.baseRotY, s=ch.scale.x*unit;
+      off.set((Math.cos(phi)*m.x+Math.sin(phi)*m.z)*s,0,(-Math.sin(phi)*m.x+Math.cos(phi)*m.z)*s);
+      ch.position.add(off); ch.position.y+=(m.y||0)*s; rotBy=m.yaw*D; ch.rotation.y+=rotBy; rotAt=ch.rotation.y;
+      // the camera: a room re-places it every frame, the plain framing only when the view changes — so take our last
+      // offset back out only if the camera is still where we left it
+      const cam=body.camera; if(camAt&&cam.position.equals(camAt)) cam.position.sub(camOff);
+      camOff.copy(off).multiplyScalar(follow); cam.position.add(camOff); camAt=cam.position.clone(); cam.updateMatrixWorld(true);
+    });
+  }
+  if(hooks.length) body.onBeforeRender=()=>{ for(const h of hooks) h() };
+  window.step=(mouth,dt)=>{ curT=clock-pre; const v=viewAt(curT); follow=v&&v.follow!==undefined?v.follow:follow0; if(v){ player.view.x=v.x; player.view.y=v.y; player.view.zoom=v.zoom; player.view.pitch=v.pitch; player.view.yaw=v.yaw; player.view.gaze=v.gaze; if(bg3d) body.setRoomLens(v.lens||1) } player.params.mouthOpen=Math.max(0,Math.min(1,mouth)); player.params.vowel=0; player.draw(dt); clock+=dt; return 1 };
   window.setExprs=m=>player.setExpressions(m);
   window.act=n=>{ if(activeClipAt(curT)>=0) return; try{player.act(n)}catch(e){} };
   window.exprIds=()=>player.expressions.map(e=>e.id);

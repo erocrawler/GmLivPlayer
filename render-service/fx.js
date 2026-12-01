@@ -14,15 +14,15 @@ const PRESETS = {
     room: {   // bg3d: HDR linear picture, tone mapped at the end by the room's own tone mapping
       grade: { expo: 0.36, mult: [0.42, 0.88, 1.5], sat: 1.35, contrast: 1.2, bgKnee: 0.22, bgMax: 0.5, tintS: [0.97, 1.0, 1.05], lift: [0.002, 0.01, 0.04], vig: 0.4, sky: 1 },
       bloom: { thr: 0.8, knee: 0.5, amount: 0.35, radius: 0.6, srcSubj: 0.5, subjBloom: 0.2, rim: 0.1, rimPx: 7, cap: 0.94 },
-      dof: { k: 46, max: 34, min: 2.5, rangeFrac: 0.12 },
-      outline: { px: 2.6, minPx: 1.2, color: [0.01, 0.04, 0.18], inner: 0.03 },
+      dof: { k: 46, max: 34, min: 2.5, rangeFrac: 0.12, zoneFarM: 1.5, zoneNearM: 1.0, softM: 0.5, refM: 3 },   // zone*/soft/ref: the sharp zone of `dofRange` (metres, for a 1.35 m character)
+      outline: { px: 1.7, minPx: 0.85, color: [0.01, 0.04, 0.18], inner: 0.03 },
       sparkle: { spots: 1, stars: 1 },
       shoulder: { on: 0, knee: 0.6, max: 0.94 },
     },
     flat: {   // bg / bgColor: alpha canvas over a CSS background, LDR
       grade: { tintS: [0.97, 1.0, 1.04] },
       bloom: { thr: 0.72, knee: 0.25, amount: 0.3, radius: 0.6, srcSubj: 0.5, subjBloom: 0.2, rim: 0.08, rimPx: 7, cap: 0.94 },
-      outline: { px: 2.6, minPx: 1.2, color: [0.01, 0.04, 0.18] },
+      outline: { px: 1.7, minPx: 0.85, color: [0.01, 0.04, 0.18] },
       sparkle: { spots: 1 },
       shoulder: { on: 1, knee: 0.62, max: 0.95 },
       css: { blurPx: 10, sat: 1.5, bright: 0.5, hue: -4, wash: 'rgba(22,74,215,0.6)', vig: 0.65 },
@@ -80,8 +80,15 @@ const PRE = COMMON + `
 
 // 2) depth of field (room). Scatter-as-gather on a golden-angle disc; the character (alpha) is never blurred and never
 //    leaks into the background; blurry things in FRONT of a sharper pixel do spread over it (no hard edge on near desks).
-const DOFC = `uniform float focus, range, k, maxc, minc;
-  float coc(float d){ return min(max(abs(d-focus)-range,0.)/max(d,1e-3)*k+minc, maxc); }`
+//    The blur radius (px) of a surface at view depth d: e = how far d lies outside the sharp zone around the focus
+//    (the character's chest): [focus-range-zNear, focus+range+zFar]. zNear = zFar = soft = 0, gain = 1 (`dofRange: 0`) is
+//    the first version's curve: e/d*k + minc, a hard knee right behind the character and minc even in focus. With a zone
+//    (`dofRange` > 0) e eases in (e*e/(e+soft): no visible line on the floor where the blur starts), nothing inside the zone is
+//    blurred at all (minc fades in over `soft`), and `gain` makes up for the later start so that the far room is as soft as before.
+const DOFC = `uniform float focus, range, k, maxc, minc, zNear, zFar, soft, gain;
+  float coc(float d){ float x=d-focus, e=max(abs(x)-range-(x>0.?zFar:zNear),0.);
+    if(soft<=0.) return min(e/max(d,1e-3)*k+minc, maxc);
+    return min(e*e/(e+soft)*gain/max(d,1e-3)*k+minc*smoothstep(0.,soft,e), maxc); }`
 const DOF = COMMON + DOFC + `
   void main(){
     vec4 base=texture2D(tDiffuse,vUv); float d0=dep(vUv), c0=coc(d0)*(1.-base.a);
@@ -164,8 +171,8 @@ export function installFx(body, W, H, cfgIn, hasRoom) {
   const P = JSON.parse(JSON.stringify(hasRoom ? PP.room : PP.flat))
   if (cfg._P) for (const [g, o] of Object.entries(cfg._P)) Object.assign(P[g] ??= {}, o)   // dev-only tuning override (the service does not let it through)
   const mult = k => (cfg[k] === undefined ? 1 : +cfg[k])
-  const kBloom = mult('bloom'), kDof = mult('dof'), kGrade = mult('grade'), kOutline = mult('outline'), kBlur = mult('bgBlur'), kSparkle = mult('sparkle')
-  const info = { v: 2, preset: cfg.preset || 'blue-night', hasRoom, kBloom, kDof, kGrade, kOutline, kBlur, kSparkle }
+  const kBloom = mult('bloom'), kDof = mult('dof'), kGrade = mult('grade'), kOutline = mult('outline'), kBlur = mult('bgBlur'), kSparkle = mult('sparkle'), kRange = mult('dofRange')
+  const info = { v: 2, preset: cfg.preset || 'blue-night', hasRoom, kBloom, kDof, kGrade, kOutline, kBlur, kSparkle, kRange }
 
   if (!hasRoom) {                                     // flat background: "depth of field" = blur the CSS background layer, grade it with CSS
     const st = document.body.style, img = st.backgroundImage, bgc = st.backgroundColor || '#20222b', c = P.css, hs = H / 1280
@@ -194,12 +201,12 @@ export function installFx(body, W, H, cfgIn, hasRoom) {
     const common = m => { m.uniforms.res.value.set(w, h); m.uniforms.room.value = hasRoom ? 1 : 0; if (hasRoom) m.uniforms.tDepth.value = R.depth.texture; return m }
     R.pre = common(mkMat(PRE, { grade: Math.min(kGrade, 1), expo: Math.pow(g.expo ?? 1, Math.max(kGrade, 1)), sat: g.sat ?? 1, contrast: g.contrast ?? 1, bgKnee: g.bgKnee ?? 50, bgMax: g.bgMax ?? 100, skyAmt: (g.sky ?? 0) * Math.min(kGrade, 1), stars: (P.sparkle.stars ?? 0) * kSparkle,
       shOn: sh.on, shKnee: sh.knee, shMax: sh.max, mult: new THREE.Vector3(...(g.mult || [1, 1, 1])), tintS: new THREE.Vector3(...g.tintS), projInv: new THREE.Matrix4(), camWorld: new THREE.Matrix4() }))
-    if (hasRoom && kDof > 0) { const d = P.dof, du = { focus: 1, range: 0, k: d.k * kDof * hs, maxc: d.max * hs * Math.min(1.5, 0.5 + 0.5 * kDof), minc: d.min * hs * Math.min(kDof, 1) }
+    if (hasRoom && kDof > 0) { const d = P.dof, du = { focus: 1, range: 0, zNear: 0, zFar: 0, soft: 0, gain: 1, k: d.k * kDof * hs, maxc: d.max * hs * Math.min(1.5, 0.5 + 0.5 * kDof), minc: d.min * hs * Math.min(kDof, 1) }
       R.dof = common(mkMat(DOF, du)); R.dof2 = common(mkMat(DOF2, du)) }
     const pu = { thr: bl.thr, knee: bl.knee, srcSubj: bl.srcSubj }
     if (kBloom > 0) { R.pref = common(mkMat(PREF, pu)); R.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 1, bl.radius, 0) }
     R.fin = common(mkMat(FIN, { tBloom: null, bloomAmt: bl.amount * kBloom, subjBloom: bl.subjBloom, cap: bl.cap, rim: bl.rim * Math.min(kBloom, 1.5), rimPx: bl.rimPx * hs, spotsAmt: (P.sparkle.spots ?? 0) * kSparkle,
-      vig: g.vig ?? 0, grade: Math.min(kGrade, 1), olPx: Math.max(ol.minPx, ol.px * hs) * Math.max(1, kOutline), olAmt: kOutline, olInner: ol.inner ?? 0, charH: 1, dbg: +cfg._dbg || 0, lift: new THREE.Vector3(...(g.lift || [0, 0, 0])), olCol: new THREE.Vector3(...ol.color) }))
+      vig: g.vig ?? 0, grade: Math.min(kGrade, 1), olPx: Math.max(ol.minPx, ol.px * hs) * (kOutline >= 1 ? kOutline : Math.max(0.35, kOutline)), olAmt: kOutline, olInner: ol.inner ?? 0, charH: 1, dbg: +cfg._dbg || 0, lift: new THREE.Vector3(...(g.lift || [0, 0, 0])), olCol: new THREE.Vector3(...ol.color) }))
     if (hasRoom) { R.out = new OutputPass(); R.out.renderToScreen = true }
     info.size = [w, h]; info.tm = renderer.toneMapping
   }
@@ -224,16 +231,21 @@ export function installFx(body, W, H, cfgIn, hasRoom) {
     inFx = true
     try {
       renderer.setRenderTarget(R.scene); orig(scene, camera)          // the body may swap scene/camera objects (e.g. on load): never cache them
-      const vrm = body.getVRM?.(); let f = 1, charH = 1
+      const vrm = body.getVRM?.(); let f = 1, charH = 1, zone = { near: 0, far: 0, soft: 0, gain: 1 }
       if (hasRoom && vrm) {
         depthPasses(scene, camera, vrm)
         const n = vrm.humanoid?.getRawBoneNode?.('chest') || vrm.scene; n.getWorldPosition(focusPos); camera.getWorldPosition(camPos); camera.getWorldDirection(dir)
         f = focusPos.sub(camPos).dot(dir)                              // distance along the view axis (what the depth buffer holds)
         const hd = vrm.humanoid?.getRawBoneNode?.('head'); if (hd) charH = Math.max(0.3, hd.getWorldPosition(tmp).y - vrm.scene.getWorldPosition(focusPos).y)
         info.focus = f; info.charH = charH
+        // the sharp zone in file units: metres by the room's own scale, in proportion to how tall the character stands there
+        const rc = body.roomConfig?.(), upm = rc?.unitsPerMeter || charH / 1.15, m = upm * ((rc?.stand?.characterHeightM || 1.35) / 1.35), d = P.dof
+        if (kRange > 0) { const e = d.refM * m, soft = d.softM * kRange * m, far = d.zoneFarM * kRange * m
+          zone = { near: d.zoneNearM * kRange * m, far, soft, gain: (far + e) / (e * e / (e + soft)) } }   // the same blur as the old curve `refM` behind the zone's far end
+        info.dof = { unitsPerMeter: upm, range: charH * d.rangeFrac, ...zone, k: R.dof?.uniforms.k.value, maxc: R.dof?.uniforms.maxc.value, minc: R.dof?.uniforms.minc.value }
       }
       const t = (info.frames || 0) / 24
-      for (const k of ['pre', 'dof', 'dof2', 'fin']) if (R[k]) { const u = R[k].uniforms; u.near.value = camera.near; u.far.value = camera.far; u.time.value = t; if (u.focus) { u.focus.value = f; u.range.value = charH * P.dof.rangeFrac } }
+      for (const k of ['pre', 'dof', 'dof2', 'fin']) if (R[k]) { const u = R[k].uniforms; u.near.value = camera.near; u.far.value = camera.far; u.time.value = t; if (u.focus) { u.focus.value = f; u.range.value = charH * P.dof.rangeFrac; u.zNear.value = zone.near; u.zFar.value = zone.far; u.soft.value = zone.soft; u.gain.value = zone.gain } }
       R.pre.uniforms.projInv.value.copy(camera.projectionMatrixInverse); R.pre.uniforms.camWorld.value.copy(camera.matrixWorld); R.fin.uniforms.charH.value = charH
       run(R.pre, R.scene, R.a); let cur = R.a
       if (R.dof) { run(R.dof, R.a, R.scene); run(R.dof2, R.scene, R.a) }   // the scene target is free once the grade pass has read it: it is the second buffer

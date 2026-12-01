@@ -23,7 +23,37 @@ export const BG3D_SPEC={ // t: n number, s string, c #rrggbb, b boolean, e enum,
   supersample:{t:'n',lo:1,hi:3},
   // named camera presets of THIS room: { "<alias>": {x,y,zoom,pitch,yaw,gaze} } (every field optional, defaults VIEW_DEFAULTS)
   views:{t:'views'},
+  // named places of THIS room a job's `move` can go to (`{"t": 3, "at": "<name>"}`): { "<name>": {x, z, y?, yaw?, via?} }
+  anchors:{t:'anchors'},
 };
+// an anchor: x / z are the room's own coordinates (the GLB's world space, file units: what a 3D tool shows and what a
+// finished job reports as room.stand), so they hold wherever the character's stand point is (stand.depthM, the canvas);
+// y = metres above the floor (a seat's lift), yaw = degrees from facing the default camera (as move.yaw; absent: the
+// move's own), via = another anchor to walk through first so that the straight path does not cross furniture (a hint
+// for whoever writes the job: nothing is routed or stopped by the service)
+export const ANCHOR_RANGES={x:[-1e6,1e6],z:[-1e6,1e6],y:[-1,3],yaw:[-360,360]}, MAX_ANCHORS=64;
+function checkAnchors(raw,at){
+  if(raw===null||typeof raw!=='object'||Array.isArray(raw)) throw new Error(`bg3d config: "${at}" must be an object of named places`);
+  const out={}; let n=0;
+  for(const [name,v] of Object.entries(raw)){
+    if(name.startsWith('_')) continue;
+    if(!VIEW_ALIAS.test(name)) throw new Error(`bg3d config: anchor name "${name}" must be lowercase letters, digits, - or _ (start with a letter, <=24 chars)`);
+    if(++n>MAX_ANCHORS) throw new Error(`bg3d config: at most ${MAX_ANCHORS} anchors`);
+    const path=`${at}.${name}`;
+    if(v===null||typeof v!=='object'||Array.isArray(v)) throw new Error(`bg3d config: "${path}" must be an object {x, z, y, yaw, via}`);
+    const o={};
+    for(const [k,x] of Object.entries(v)){
+      if(k.startsWith('_')) continue;
+      if(k==='via'){ if(typeof x!=='string'||!VIEW_ALIAS.test(x)) throw new Error(`bg3d config: "${path}.via" must be the name of another anchor`); o.via=x; continue }
+      if(!ANCHOR_RANGES[k]) throw new Error(`bg3d config: unknown key "${path}.${k}" (an anchor has x, z, y, yaw, via)`);
+      o[k]=num(x,ANCHOR_RANGES[k],`${path}.${k}`);
+    }
+    if(o.x===undefined||o.z===undefined) throw new Error(`bg3d config: "${path}" needs x and z (the room's coordinates, file units)`);
+    out[name]={y:0,...o};
+  }
+  for(const [name,o] of Object.entries(out)) if(o.via!==undefined&&(!Object.hasOwn(out,o.via)||o.via===name)) throw new Error(`bg3d config: "${at}.${name}.via" names no other anchor ("${o.via}")`);
+  return out;
+}
 const num=(v,[lo,hi],path)=>{ if(typeof v!=='number'||!Number.isFinite(v)||v<lo||v>hi) throw new Error(`bg3d config: "${path}" must be a number in [${lo}, ${hi}]`); return v };
 function checkViews(raw,at){
   if(raw===null||typeof raw!=='object'||Array.isArray(raw)) throw new Error(`bg3d config: "${at}" must be an object of camera presets`);
@@ -52,6 +82,7 @@ export function checkBg3dConfig(raw,spec=BG3D_SPEC,at=''){
     const path=at+k, sp=spec[k]; if(!sp) throw new Error(`bg3d config: unknown key "${path}"`);
     if(sp.t===undefined){ out[k]=checkBg3dConfig(v,sp,path+'.'); continue }
     if(sp.t==='views'){ out[k]=checkViews(v,path); continue }
+    if(sp.t==='anchors'){ out[k]=checkAnchors(v,path); continue }
     if(v===null){ if(sp.nullable){ out[k]=null; continue } throw new Error(`bg3d config: "${path}" must not be null`) }
     if(sp.t==='n'){ if(sp.orAuto&&v==='auto'){ out[k]='auto'; continue }
       if(typeof v!=='number'||!Number.isFinite(v)||v<sp.lo||v>sp.hi||(sp.int&&!Number.isInteger(v))) throw new Error(`bg3d config: "${path}" must be ${sp.int?'an integer':'a number'} in [${sp.lo}, ${sp.hi}]${sp.orAuto?' or "auto"':''}`) }
