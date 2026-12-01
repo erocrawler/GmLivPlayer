@@ -16,13 +16,15 @@ import { VRMUtils } from '@pixiv/three-vrm'
 import { BodyPlayer } from '/dist-multi/body.js'
 import { VrmBody } from '/dist-multi/vrm.js'
 import { placeActor, highlightAt, plateAnchor, lerp, lerpHex, CAMERA, FACE_YAW_DEG } from '/scene-core.mjs'
+import { resolveMove, moveAt } from '/scene-motion.mjs'
+import { actorClips, animationLoader } from '/scene-clips.mjs'
 const q=new URLSearchParams(location.search), W=+q.get('w'), H=+q.get('h');
 const canvas=document.getElementById('stage'); canvas.width=W; canvas.height=H; canvas.style.width=W+'px'; canvas.style.height=H+'px';
 if(q.get('bg')) document.body.style.backgroundImage=`url(${q.get('bg')})`; else if(q.get('bgc')) document.body.style.background=q.get('bgc');
 window.sceneReady=false; window.err=null;
 const NOOP_RENDERER={render(){},setSize(){},setClearColor(){},dispose(){},info:{memory:{},render:{}}};
 const COLOR_PROPS=['color','shadeColorFactor','emissive','matcapFactor'];
-let R=null, scene=null, camera=null, S=null; const actors=new Map(); let order=[];
+let R=null, scene=null, camera=null, S=null, room=null; const actors=new Map(); let order=[];
 function collectMaterials(root){
   const seen=new Set(), out=[];
   root.traverse(o=>{ if(!o.isMesh) return; for(const m of (Array.isArray(o.material)?o.material:[o.material])){ if(!m||seen.has(m)) continue; seen.add(m);
@@ -43,10 +45,10 @@ window.initScene=async(spec)=>{
   R=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,premultipliedAlpha:true,preserveDrawingBuffer:true});
   R.setClearColor(0x000000,0); R.setPixelRatio(1); R.setSize(W,H,false);
   scene=new THREE.Scene();
-  const light=new THREE.DirectionalLight(0xffffff,Math.PI); light.position.set(1,1,1).normalize(); scene.add(light,new THREE.AmbientLight(0xffffff,0.6));   // the single-actor page's own two lights
+  if (!spec.room) { const light=new THREE.DirectionalLight(0xffffff,Math.PI); light.position.set(1,1,1).normalize(); scene.add(light,new THREE.AmbientLight(0xffffff,0.6)); }   // the single-actor page's own two lights
   const Vh=CAMERA.viewHeightM, D=Vh/2/Math.tan(CAMERA.fovDeg*Math.PI/360);
   camera=new THREE.PerspectiveCamera(CAMERA.fovDeg,W/H,0.1,100); camera.position.set(0,Vh/2,D); camera.lookAt(0,Vh/2,0); camera.updateProjectionMatrix();
-  const info=[];
+  const info=[], loadAnimation=animationLoader(), firstT=spec.firstT??0;
   for(let idx=0;idx<spec.actors.length;idx++){ const s=spec.actors[idx];           // one at a time: no decode peaks from parallel loads
     const body=new VrmBody(), player=new BodyPlayer(canvas,body,{autoplay:false,idle:s.idle!==false});
     await player.load(s.url);
@@ -55,36 +57,94 @@ window.initScene=async(spec)=>{
     body.renderer=NOOP_RENDERER; body.canvas=canvas; body.roomReady=true;      // body.render() now only writes the pose
     const vrm=body.getVRM(), group=new THREE.Group(); group.add(vrm.scene); scene.add(group);
     const box=new THREE.Box3().setFromObject(vrm.scene);   // the figure's real extent: VrmBody's own gauge is a head-and-torso estimate that undershoots a chibi (the fish), and a skinned bbox can come out empty (Arona: 0.001), so the taller of the two
-    const a={id:s.id,name:s.name,body,player,vrm,group,place:s.place,gauge:{height:Math.max(body.gauge.height,box.max.y-box.min.y),feetY:body.gauge.feetY},mats:collectMaterials(vrm.scene),plate:null,idx};
+    const a={id:s.id,name:s.name,body,player,vrm,group,place:s.place,gauge:{height:Math.max(body.gauge.height,box.max.y-box.min.y),feetY:body.gauge.feetY},moves:s.move||[], face:FACE_YAW_DEG[s.place.face]||0, plate:null,idx};
+    if(s.animations?.length) a.clips=await actorClips(vrm,s.animations,loadAnimation);
     if(spec.nameplate.enabled) a.plate=makePlate(a,spec);
     actors.set(s.id,a); order.push(a);
-    info.push({id:s.id,gauge:a.gauge,expressions:player.expressions.map(e=>e.id),materials:a.mats.length});
+    info.push({id:s.id,gauge:a.gauge,expressions:player.expressions.map(e=>e.id)});
   }
-  place(order.map(a=>[a,{hl:0}]),true);
+  if(spec.room){
+    const { mountSceneRoom }=await import('/scene-room.mjs');
+    room=await mountSceneRoom(spec.room,scene,camera,R,W/H,{...order[0].body.gauge,height:order[0].gauge.height});
+    const front=Math.max(...order.map(a=>a.place.z));
+    for(const a of order) a.roomFit=room.fit(a,front);
+  }
+  for(const a of order){
+    a.mats=collectMaterials(a.vrm.scene);
+    a.moves=resolveMove(a.moves,a.roomFit?.origin,room?.facing??0,room?.units??1,a.face);
+    if(a.clips) a.body.onBeforeRender=()=>a.clips.apply(a.t);
+  }
+  place(order.map(a=>[a,{hl:0}]),firstT);
   // settle before frame 0: the springs (hair, skirts) start from the pose they were loaded in, at the origin; moving the figure to its place
   // would whip them, so they are reset where the figure now stands and run a few steps. Each actor also idles a different amount of time
   // (idx x 0.37 s), so the blinks and sways do not run in step.
   for(const a of order) a.vrm.springBoneManager?.reset();
-  for(const a of order){ a.player.params.mouthOpen=0; a.player.params.vowel=0; const k=8+(a.idx>0&&spec.actors[a.idx].idle!==false?Math.round(a.idx*0.37*24):0); for(let i=0;i<k;i++) a.player.draw(1/24) }
+  for(const a of order){ a.player.params.mouthOpen=0; a.player.params.vowel=0; const k=8+(a.idx>0&&spec.actors[a.idx].idle!==false?Math.round(a.idx*0.37*24):0); for(let i=0;i<k;i++) draw(a,1/24,firstT) }
   window.sceneReady=true;
-  return {actors:info,renderer:rendererName()};
+  return {actors:info,renderer:rendererName(),room:room?.info};
 };
-function place(list,first){ for(const [a,st] of list){ const hl=S.highlight, h=highlightAt(hl,st.hl);
-  const P=placeActor(a.place,{aspect:W/H},a.gauge,{scale:h.scale,lift:h.lift,dz:h.dz});
-  a.group.position.set(P.x,P.y,P.z); a.group.scale.setScalar(P.s); a.group.rotation.y=(FACE_YAW_DEG[a.place.face]||0)*Math.PI/180;
-  setBrightness(a,h.bright); a.last={bright:h.bright,scale:P.s,dz:P.z,hl:st.hl}; if(!first) stylePlate(a,S.nameplate,Math.min(1,st.hl)) } }
-// frame: {dt, actors:{id:{mouth, hl, expr?, acts?}}} — mouth: this actor's own envelope scalar; hl: 0..1 how much it is the speaker now
+function draw(a,dt,t) {
+  a.t=t;
+  a.player.draw(dt);
+  a.clips?.restore();
+}
+function place(list,t){
+  for(const [a,st] of list){
+    const h=highlightAt(S.highlight,st.hl), m=moveAt(a.moves,t,a.face);
+    let bright=h.bright;
+    if(room){
+      // Room lighting and real depth are shared; highlighting never lifts,
+      // rescales or pushes actors through the floor or props.
+      const { origin, scale }=a.roomFit, { units, facing }=room, c=Math.cos(facing), s=Math.sin(facing);
+      a.group.position.set(origin.x+(c*m.x+s*m.z)*units,origin.y+m.y*units-a.gauge.feetY*scale,origin.z+(-s*m.x+c*m.z)*units);
+      a.group.scale.setScalar(scale);
+      a.group.rotation.y=facing+m.yaw*Math.PI/180;
+      bright=S.highlight.enabled?h.bright:1;
+    }else{
+      const P=placeActor(a.place,{aspect:W/H},a.gauge,{scale:h.scale,lift:h.lift,dz:h.dz});
+      // Motion uses the unhighlighted physical scale, so a speaker change
+      // can't change a path or stride.
+      const units=a.moves.length?placeActor(a.place,{aspect:W/H},a.gauge).s*a.gauge.height/1.35:0;
+      a.group.position.set(P.x+m.x*units,P.y+m.y*units,P.z+m.z*units);
+      a.group.scale.setScalar(P.s);
+      a.group.rotation.y=m.yaw*Math.PI/180;
+    }
+    setBrightness(a,bright);
+    a.last={bright,scale:a.group.scale.x,dz:a.group.position.z,hl:st.hl};
+    stylePlate(a,S.nameplate,Math.min(1,st.hl));
+  }
+}
+function followPlate(a){
+  if(!a.plate || (!room && !a.moves.length)) return;
+  const pt=new THREE.Vector3(0,a.gauge.feetY,0).applyMatrix4(a.group.matrixWorld).project(camera);
+  const head=new THREE.Vector3(0,a.gauge.feetY+a.gauge.height,0).applyMatrix4(a.group.matrixWorld).project(camera);
+  const above=(S.nameplate.pos==='auto'?a.place.plate:S.nameplate.pos)==='above';
+  const p=above?head:pt;
+  a.plate.style.visibility=p.z>=-1&&p.z<=1?'visible':'hidden';
+  a.plate.style.left=((p.x+1)*W/2)+'px';
+  const height=a.plate.offsetHeight;
+  a.plate.style.bottom='auto';
+  a.plate.style.top=Math.max(2,Math.min(H-height-2,(1-p.y)*H/2+(above?-height-3:3)))+'px';
+}
+// frame: {t, dt, actors:{id:{mouth, hl, expr?, acts?}}}
 window.stepScene=(frame)=>{
-  const list=[];
+  const t=frame.t??0, list=[];
   for(const a of order){ const f=frame.actors[a.id]||{mouth:0,hl:0}; if(f.expr!==undefined) a.player.setExpressions(f.expr); list.push([a,f]) }
-  place(list,false);
+  place(list,t);
   const applied={};
   for(const [a,f] of list){
-    for(const n of (f.acts||[])){ try{a.player.act(n)}catch(e){} }
-    a.player.params.mouthOpen=Math.max(0,Math.min(1,f.mouth)); a.player.params.vowel=0; a.player.draw(frame.dt);
+    const bodyClip=a.clips?.activeBody(t)??false;
+    for(const n of (bodyClip?[]:(f.acts||[]))){ a.player.act(n) }
+    a.player.params.mouthOpen=Math.max(0,Math.min(1,f.mouth)); a.player.params.vowel=0; draw(a,frame.dt,t);
     const em=a.vrm.expressionManager; applied[a.id]={mouthParam:a.player.params.mouthOpen,aa:em?em.getValue('aa'):null,blink:em?Math.max(em.getValue('blink')||0,em.getValue('blinkLeft')||0):null,...a.last};
+    if(S.debugMotion) applied[a.id].motion={
+      position:a.group.position.toArray(), yaw:a.group.rotation.y, bodyClip, actions:bodyClip?[]:f.acts||[],
+      ...Object.fromEntries(['head','leftFoot','leftUpperLeg','leftUpperArm'].map(n=>[n,a.vrm.humanoid.getRawBoneNode(n)?.quaternion.toArray()])),
+    };
   }
-  scene.updateMatrixWorld(true); R.render(scene,camera);
+  scene.updateMatrixWorld(true);
+  for(const a of order) followPlate(a);
+  R.render(scene,camera);
   return applied;
 };
 function rendererName(){ try{ const gl=R.getContext(), x=gl.getExtension('WEBGL_debug_renderer_info'); return x?gl.getParameter(x.UNMASKED_RENDERER_WEBGL):'unknown' }catch(e){ return 'unknown' } }
@@ -92,7 +152,8 @@ window.renderer=rendererName;
 // releases every VRM (geometry, textures, materials) and the GL context; reports three.js's own resource counters before and after
 window.disposeScene=()=>{
   const before={...R.info.memory};
-  for(const a of order){ try{a.player.dispose?.()}catch(e){} try{a.body.dispose()}catch(e){} scene.remove(a.group); VRMUtils.deepDispose(a.vrm.scene); a.plate?.remove() }
+  for(const a of order){ a.body.onBeforeRender=undefined; try{a.player.dispose?.()}catch(e){} scene.remove(a.group); VRMUtils.deepDispose(a.vrm.scene); a.plate?.remove() }
+  room?.dispose(); room=null;
   const after={...R.info.memory}; R.dispose(); try{R.forceContextLoss()}catch(e){}
   actors.clear(); order=[]; return {before,after};
 };

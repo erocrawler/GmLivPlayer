@@ -1,6 +1,6 @@
 # POST /scenes —— VRM 多角色同屏对话（arona-scene/1，MVP）
 
-> 一个 Chromium、一个 WebGL 渲染器、一个相机、一个 Scene，里面站 1–4 个 VRM 角色；每个角色有自己的口型、表情、待机；说话人高亮、名牌、单条混音音轨。
+> 一个 Chromium、一个 WebGL 渲染器、一个相机、一个 Scene，里面站 1–4 个 VRM 角色；每个角色有自己的口型、表情、走位和动作；说话人高亮、名牌、单条混音音轨。
 > `/jobs` 一字不改；`/scenes` 与它共用素材上传（`PUT /assets/...`）、`/info`、队列与资源门槛、署名、ffmpeg 封装。
 > 状态：**MVP，已在本机软渲染（Mesa llvmpipe）离线验证，未在 3090 实测、未部署。**
 
@@ -12,9 +12,9 @@
 | 1–4 个角色同屏，布局模板 `solo / duo-lr / trio / quad / custom` | 5–6 人 |
 | 固定镜头（`camera.mode:"fixed"`） | 镜头切换、说话人特写 |
 | 一次一个人说话；时间轴重叠 → `E_SCENE_OVERLAP_LIMIT` 报错 | 抢话（重叠对白） |
-| 平面背景（纯色/已上传图片） | 3D 房间 `bg3d`、`filter` 滤镜 |
+| 平面背景（纯色/已上传图片）或共享 3D 房间 `bg3d` | `filter` 滤镜 |
 | 名牌（DOM 覆盖层，随截图一起出） | 字幕烧录（仍由阿罗娜侧后期烧） |
-| 入场/退场没有；角色一直在 | 入退场 |
+| 每人独立走位及 VRMA 轨道 | 寻路、碰撞、自动避开家具 |
 
 ## 2. 端点
 
@@ -22,7 +22,7 @@
 |---|---|
 | `POST /scenes/validate` | 干跑：校验 + 解析后的计划（帧数、站位、每句起止、估算耗时/显存/门槛）。**不排队、不占资源、不看静默时段。** |
 | `POST /scenes` | 校验 → 门槛 → 排队（与 `/jobs` 共用一个队列，≤5，一次跑一个）。202 返回 `{id,state,plan}` |
-| `GET /scenes/<id>` | `{state: queued/running/done/error, progress, frames, videoSec, renderSec, renderer, bytes, actors[], credit, warnings[], error, code, textures}` |
+| `GET /scenes/<id>` | `{state: queued/running/done/error, progress, frames, videoSec, renderSec, renderer, bytes, actors[], credit, warnings[], error, code, textures, bg3d?, room?}` |
 | `GET /scenes/<id>/video.mp4` | 成片（`done` 后） |
 | `GET /info` | 旧字段**原样不变**；新增 `scenes` 块：schema、backends、maxActors、layouts、canvasPresets、overlap、camera、quiet、vram（门槛公式与每个模型的估算 MiB） |
 
@@ -37,7 +37,7 @@
 | `schema` | `"arona-scene/1"` | 必填 | |
 | `canvas` | `{orientation?, width?, height?, fps?}` | 横屏 1280×720、24 fps | 要么给 `orientation:"landscape"/"portrait"`（1280×720 / 720×1280），要么 `width`+`height`（64–2048，像素≤2.2e6）；`fps` 1–30。宽≥高选横屏站位表，否则竖屏表 |
 | `pre` / `post` | 0–10 s | 0.6 / 1.0 | 首句前/末句后的静默（同 `/jobs`） |
-| `background` | `{color:"#rrggbb"}` 或 `{image:"<已上传 bg 素材>"}` | `#20222b` | 二选一 |
+| `background` | `{color:"#rrggbb"}` 或 `{image:"<已上传 bg 素材>"}` 或 `{bg3d:"arona_room.glb"}` | `#20222b` | 三选一；房间见 `/info.bg3d` |
 | `layout.template` | `solo / duo-lr / trio / quad / custom` | 按人数：1→solo 2→duo-lr 3→trio 4→quad | `custom` 每个 actor 必须给 `pos` |
 | `layout.overrides.<actorId>` | `{cx, footY, h, z, face, scale, plate}` | — | 覆盖模板里该角色的站位 |
 | `actors[]` | 1–4 个 | 必填 | 见下 |
@@ -50,6 +50,9 @@
 | `actors[].scale` | 0.3–2 | 1 | |
 | `actors[].idle` | bool | `true` | 呼吸/眨眼/摆动（复用单人页面的待机，各角色随机相位互不同步） |
 | `actors[].expr` | `{表情id: 0–1}` | `{}` | 默认表情，校验于该模型的 `/info` 表情表 |
+| `actors[].move` | `[{t,x?,y?,z?,yaw?,ease?,at?}]` | 无 | 独立走位，见 3.3 |
+| `actors[].animations` | `[{t,file,loop?,layer?}]` | 无 | 每人独立 VRMA，见 `/info.animations` |
+| `actors[].actions` | `[{t,name}]` | 无 | 独立内置动作，名称与 `timeline[].action` 一致，不必等自己说话 |
 | `timeline[]` | 1–60 条 | 必填 | 一条 = 一句话（一个说话人） |
 | `timeline[].speaker` | actor id | 必填 | |
 | `timeline[].audio` / `.duration` | 已上传 16-bit PCM WAV 名 / 静默秒数 | **二选一** | 音频由上游先合成好（阿罗娜只用 qwen 克隆音） |
@@ -59,10 +62,10 @@
 | `timeline[].action` | `nod/shake/tilt/hop/shy` | — | 句首触发一次 |
 | `highlight` | `{enabled, dim, scaleSpeaker, scaleOthers, back, lift, ease, hold, lead}` | 开；0.78 / 1.03 / 0.98 / 0.15 m / 0 / 0.25 s / 0.35 s / 0 | 说话人亮度 1.0、其余 `dim`；缩放 speaker/others；非说话人沿景深后移 `back`（米，补偿透视不变小）；`ease` 渐变时长；`hold` 说完后继续亮多久 |
 | `nameplate` | `{enabled, pos, fontSize, color, activeColor, bg, activeBg, opacity, activeOpacity}` | 开；`auto`；0.034（占画布短边）| `pos`: `auto`（模板决定，后排在头顶）/`above`/`below` |
-| `camera` | `{mode:"fixed"}` | 固定 | 其它值 → 400 |
+| `camera` | `{mode?:"fixed", view?:"wide"}` | 固定 | 房间可用该 GLB 对应的 `views` 预设；省略用文件相机 |
 | `gain` | 0–1 | 0.65 | 口型包络增益（同 `/jobs`） |
 
-署名：服务端按所用模型**固定烧录**（同 `/jobs` 的 `VRM_CREDIT`，多模型合并去重），请求不能改/关。
+署名：服务端按所用模型**固定烧录**（同 `/jobs` 的 `VRM_CREDIT` 与房间配置的 `credit`，合并去重），请求不能改/关。
 
 ### 3.1 布局模板（画布比例；`z` 大者在前）
 
@@ -74,7 +77,7 @@
 | `quad` | (.14/.38/.62/.86  .915 .60 1) | 2×2：后排 (.28/.72  .60 .30 1，名牌在头顶)，前排 (.28/.72  .93 .40 2) |
 | `custom` | 每个 actor 的 `pos` | 同 |
 
-站位校验（`E_SCENE_LAYOUT_BOUNDS`）：按"宽≈0.36×高"估算每个人的外框，出画>15% 或同层两人外框重叠>40% 报错。**宽体 chibi 模型（如 BlueFatFish，实际宽≈0.6×高）在紧凑模板里会比估算更挤，用 `layout.overrides.<id>.scale` / `cx` 调。**
+平面背景站位校验（`E_SCENE_LAYOUT_BOUNDS`）：按"宽≈0.36×高"估算每个人的外框，出画>15% 或同层两人外框重叠>40% 报错。**宽体 chibi 模型（如 BlueFatFish，实际宽≈0.6×高）在紧凑模板里会比估算更挤，用 `layout.overrides.<id>.scale` / `cx` 调。**
 
 ### 3.2 三人示例（`examples/trio-1280x720.json`，已通过 `/scenes/validate`）
 
@@ -103,24 +106,34 @@
 }
 ```
 
+### 3.3 房间和每人动作
+
+- `background.bg3d` 使用与 `/jobs` 相同的 GLB、`.bg.json`（含配置目录覆盖）、相机、环境光和阴影。GLB 只加载一次，角色与家具在同一空间，互相遮挡。镜头固定，不随任何人物走动；名牌跟随人物站位。说话高亮在房间内仅改亮度，不改人物比例或坐标。
+- 房间默认站位使用 `cx` 横向排开（`(cx - 0.5) × 4 m`），低于最前排的 `z` 放到后方 0.8 m；`h/footY` 只用于平面背景。房间中的人物大小用 `.bg.json` 的身高和人物自身的 `scale`。超出视野、穿过家具、地面高低变化由编排方处理。
+- `move`、`animations`、`actions` 每类最多 200 条/人，`t` 均相对音频起点（与 `timeline.start` 相同，负值用于前摇）。台词和 `pre/post` 决定总时长，动作不自动延长成片。
+- `move` 的 `x/y/z` 为米：以默认站位为原点，x 向默认相机右方，y 向上，z 朝默认相机；房间基准轴不随镜头预设或人物转身而变。房间键可用 `at` 指定 `/info.bg3d[文件].anchors` 中的锚点，x/z 改为相对它的偏移、缺省 y/yaw 继承锚点。段内默认线性，可设 `ease: "in"|"out"|"inout"`；`yaw:"auto"` 沿下一段移动方向，停止时沿用上一个方向。首尾关键帧外保持位置。
+- `move` 只移动站位，要迈步还需配合原地走路 VRMA（例如现有压平版 `walk.vrma`，1.35 m 角色可先试约 0.72 m/s）。`animations[].loop` 省略/false 播一次，整数或小数指定循环次数，true 重复到本层下一段或片尾；`layer:"upper"` 只覆盖上身，能边走边挥手。全身片段有权重时跳过该角色的内置一次性动作；表情和口型仍独立。
+- 可复现请求：`examples/duo-room-walk.json`（现有教室、阿罗娜和初音各自起步，叠加上身动作）；先在 `/info` 确认素材和命名视角，再提交 `/scenes/validate`。设置 `SCENES_FRAMELOG=1` 可在本地 `jobs/<id>/frames.jsonl` 核对每人的位置、朝向、动作和取样骨骼。
+
 ## 4. 错误码
 
 回包：HTTP 状态 + `{"error","code","path","errors":[{code,path,message}…],"warnings":[…]}`；`errors` 列出**所有**发现的问题，`code/path` 是第一个。
 
 | code | HTTP | 触发 |
 |---|---|---|
-| `E_SCENE_SCHEMA` | 400 | 未知键、类型/范围错、`schema` 不对、`camera.mode` 不是 fixed、背景素材不存在、`timeline` 条数 |
+| `E_SCENE_SCHEMA` | 400 | 未知键、类型/范围错、`schema` 不对、`camera.mode` 不是 fixed、平面背景素材不存在、`timeline` 条数 |
 | `E_SCENE_ACTOR_COUNT` | 400 | actors 不在 1..4（`SCENES_MAX_ACTORS` 可再压低） |
 | `E_SCENE_ACTOR_DUP` | 400 | actor id 重复或不符 `^[a-z][a-z0-9_]{0,19}$` |
 | `E_SCENE_ACTOR_MODEL` | 400 | `vrm` 不是 `/info.vrmModels` 里的文件 |
 | `E_SCENE_BACKEND_MIX` | 400 | `backend` 不是 `vrm`（同场景只支持 VRM） |
 | `E_SCENE_LAYOUT_UNKNOWN` | 400 | 模板名不在 `/info.scenes.layouts` |
 | `E_SCENE_LAYOUT_SLOTS` | 400 | 槽位不够/重复/越界、`custom` 缺 `pos`、overrides 指向不存在的 actor |
+| `E_SCENE_ROOM` | 400 | 房间/配置、镜头预设或走位锚点无效 |
 | `E_SCENE_LAYOUT_BOUNDS` | 400 | 出画 >15% 或同层重叠 >40% |
 | `E_SCENE_LINE_SPEAKER` | 400 | `speaker` 不是 actor id |
 | `E_SCENE_AUDIO_MISSING` | 400 | 音频素材不存在 / 没给 `audio`·`duration` / 两个都给 |
 | `E_SCENE_AUDIO_FORMAT` | 400 | 不是 16-bit PCM WAV |
-| `E_SCENE_EXPR_UNKNOWN` / `E_SCENE_MOTION_UNKNOWN` | 400 | 表情/动作不在该模型的能力表（报错里列出可用项） |
+| `E_SCENE_EXPR_UNKNOWN` / `E_SCENE_MOTION_UNKNOWN` | 400 | 表情/内置动作不在该模型的能力表，或 VRMA 文件不可用 |
 | `E_SCENE_TIME_ORDER` | 400 | `start<0`、首句负 gap、`start` 早于上一句 `start` |
 | `E_SCENE_OVERLAP_LIMIT` | 400 | 一句在上一句结束前开始（超过 1 帧容差）——**MVP 不支持抢话** |
 | `E_SCENE_DURATION` | 400 | 帧数 > 1800 |
@@ -134,10 +147,10 @@
 
 ## 5. 实现要点（为什么这么做）
 
-* **同屏渲染**：`render-scene.html` 里每个角色仍是一对真正的 `VrmBody`+`BodyPlayer`（来自线上已有的 `dist-multi`，**不重编译**），所以待机、表情、一次性动作、口型驱动与单人页面逐字节相同；只是把每个 `VrmBody` 的 `renderer` 换成空壳（`render()` 只写骨骼/表情/弹簧骨，不画），再把各自的 `vrm.scene` 搬进**同一个** `THREE.Scene` 的一个 `Group`，Group 带布局位置/缩放/朝向/高亮；每帧只 `renderer.render()` 一次。一个 WebGL 上下文、一份阴影/光照、一个相机（fov 20°，看 2 m 高的一层）。
+* **同屏渲染**：`render-scene.html` 里每个角色仍是一对真正的 `VrmBody`+`BodyPlayer`（来自线上已有的 `dist-multi`，**不重编译**），所以待机、表情、一次性动作、口型驱动与单人页面逐字节相同；只是把每个 `VrmBody` 的 `renderer` 换成空壳（`render()` 只写骨骼/表情/弹簧骨，不画），再把各自的 `vrm.scene` 搬进**同一个** `THREE.Scene` 的一个 `Group`，Group 带布局位置/缩放/朝向/高亮；每帧只 `renderer.render()` 一次。一个 WebGL 上下文、一份阴影/光照、一个相机（平面 fov 20°，房间复用 GLB 相机）。
 * **站位**：`placeActor()`（`player/scene-core.mjs`，节点和浏览器共用，单测）按"脚线落在 `footY`、全身高 = `h`"反解 Group 位置与缩放，并补偿层深带来的透视，所以屏幕上的大小只由 `h·scale·高亮缩放` 决定。
 * **高亮**：`activation(t)` 是每句话的梯形（升 `ease`、保持到句末 `+hold`、降 `ease`），**只依赖 t**（帧可乱序）；亮度通过逐材质 `color/shadeColorFactor/emissive/matcapFactor` 乘系数实现（MToon 的光照因子，不是后期滤镜，所以按角色独立）。
-* **名牌**：选 **DOM/CSS 覆盖层**而不是 Canvas 贴图：`Page.captureScreenshot` 本来就截整页，DOM 文字用 Chromium 自己的字体回退（CJK 不用另做字形图集）、样式（圆角/半透明/配色）一行 CSS；位置由布局表直接算（不跟随骨骼，不抖）；每帧显式写样式（无 CSS transition），确定性。代价：依赖 3090 上 Chromium 能找到 CJK 字体（`fc-match "WenQuanYi Zen Hei Mono"` 已在 `/jobs` 署名里用到，**部署后要看一帧确认**）。
+* **名牌**：选 **DOM/CSS 覆盖层**而不是 Canvas 贴图：`Page.captureScreenshot` 本来就截整页，DOM 文字用 Chromium 自己的字体回退（CJK 不用另做字形图集）、样式（圆角/半透明/配色）一行 CSS；静止平面角色的位置由布局表直接算；房间和走动角色用站位投影（不跟随骨骼）；每帧显式写样式（无 CSS transition），确定性。代价：依赖 3090 上 Chromium 能找到 CJK 字体（`fc-match "WenQuanYi Zen Hei Mono"` 已在 `/jobs` 署名里用到，**部署后要看一帧确认**）。
 * **口型分轨**：`buildTracks()` 把每句 WAV 放到该说话人自己的轨道上（统一到最高采样率，线性重采样），再对**每条轨道**调用 `server.mjs` 里原有的 `envelope()`（通过依赖注入拿到，没复制）；每帧页面收到 `{actorId:{mouth,hl,expr?,acts?}}`。
 * **混音**：各轨相加成一条单声道（有峰值 >0.98 时整体缩放），写 16-bit WAV 到 `/dev/shm`，与 `/jobs` 同一条 ffmpeg 命令（`adelay=pre`、`apad`、`-t total`、AAC 128k、libx264 crf20）封装。
 * **超时/清理**：页面加载 180 s、单帧（evaluate 与截图各自）30 s、整个帧循环预算；任何失败都 `browser.close()`、删 `/dev/shm/<id>`、删 `jobs/<id>`（不在根盘留半成品）。只作用于新代码路径，`/jobs` 的帧循环没动。
@@ -165,8 +178,10 @@ curl -s -H "x-render-key: $K" $B/scenes/$ID/video.mp4 -o scene.mp4
 | 文件 | 去向 | 大小 |
 |---|---|---|
 | `service/scenes.mjs`、`service/scene-plan.mjs`、`service/audio-mix.mjs`、`service/vram-estimate.mjs` | `/workspace/plana-render/service/` | ≈ 50 KB |
-| `player/render-scene.html`、`player/scene-core.mjs` | `/workspace/plana-render/player/`（**注意是 player/，静态站根**） | ≈ 20 KB |
+| `player/render-scene.html`、`player/scene-{core,motion,clips,room}.mjs` | `/workspace/plana-render/player/`（**注意是 player/，静态站根**） | ≈ 31 KB |
 | `service/server.mjs`（补丁：+6 行/−2 行，见 `git diff main -- service/server.mjs`） | 先传成 `server-new.mjs`，`node --check`，备份后 `mv` | 55 KB |
+
+VRMA 路径复用 `/jobs` 已用的 `@pixiv/three-vrm-animation`，房间需包含 `VrmBody.setRoom` 的现有 `dist-multi`。
 
 不需要改/拷：`render.html`、`fx.js`、`dist-multi/`、`bg3d-config.mjs`、node_modules、VRM 素材、`.key`。`tools/`、`test/`、`examples/`、`docs/` 是开发用，可不拷。
 
@@ -197,15 +212,17 @@ curl -s -H "x-render-key: $K" $B/scenes/$ID/video.mp4 -o scene.mp4
 
 校准：线上单人平面 VRM 实测总增量 +420…456 MiB（11-06 日志）；估算 120+380 = 500 MiB，偏高约 10%，同量级。**不确定度：模型部分 ×0.6…×1.5**（驱动对齐/拷贝/MSAA resolve/着色器缓存；`renderer.info.memory` 只给个数不给字节）。同一个 VRM 文件放两个角色 = 贴图加载两份（没做共享），按两份算。
 
-门槛 = `max(1200, 固定 + Σ各角色模型 + 750)`（750 = `/jobs` 的 1200 门槛相对单人实测 ~456 留的余量；Strata 涨 600 MiB 就渲不上）：
+门槛 = `max(1200, 固定 + Σ各角色模型 + 房间增量（如有） + 750)`（750 = `/jobs` 的 1200 门槛相对单人实测 ~456 留的余量；Strata 涨 600 MiB 就渲不上）：
 
-| 场景（本机 3 个 VRM） | 估算峰值 | 门槛 | 当前 3090 空闲 1807 MiB |
+| 平面场景（本机 3 个 VRM） | 估算峰值 | 门槛 | 2026-12-01 记录的 3090 空闲 1807 MiB |
 |---|---|---|---|
 | 1 人 Arona | 500 | 1250 | 过 |
 | 2 人 Arona+鱼 | 623 | 1373 | 过 |
 | 3 人 +初音 | 862 | 1612 | 过（余 ~200 MiB，**很紧**） |
 | 4 人 Arona×2+鱼+初音 | 1242 | 1992 | **507 拒绝** |
 | 4 人 鱼+初音+另两个轻量模型 | 视模型 | 视模型 | 可能过 |
+
+房间增量包括 GLB 贴图/几何、环境、阴影和超采样缓冲的粗估；`/scenes/validate` 回 `roomMiB`。示例教室、双人、4096 阴影贴图估算门槛 1902 MiB，GPU 尚未实测。
 
 所以：**4 人同屏在现在的 3090 空闲显存下，含两个 Arona 级大贴图模型的场景会被门槛挡住**；要么释放显存（回到 llama/Strata 轻量 profile），要么后续做贴图降采样/同文件共享（未做）。`/info.scenes.vram.modelMiB` 会列出线上每个模型的估算值。
 
