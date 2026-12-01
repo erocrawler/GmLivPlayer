@@ -5,6 +5,7 @@ import fs from 'node:fs'; import crypto from 'node:crypto'; import { execFile } 
 import { validateScene, buildFramePlan, estimate, SceneValidationError, httpStatusFor, SCENE_LIMITS, CANVAS_PRESETS } from './scene-plan.mjs';
 import { wavInfo, buildTracks, writeWav } from './audio-mix.mjs';
 import { layoutNames, LAYOUTS, SCENE_SCHEMA } from './scene-core.mjs';
+import { LOOKAT_DEFAULTS, LOOKAT_RANGES, LOOKAT_RESERVED, buildLookSegments, lineTargets } from './scene-look.mjs';
 import { estimateCached, sceneVramMiB } from './vram-estimate.mjs';
 
 // The VRAM gate of a scene = max(the /jobs gate, estimated need + margin). The need is the fixed part once plus every actor's own VRM (file-based estimate, x0.6..x1.5,
@@ -58,7 +59,9 @@ export function createScenes(d) {
   function info() {
     return { schema: SCENE_SCHEMA, enabled: true, backends: ['vrm'], maxActors, maxLines: SCENE_LIMITS.maxLines, maxFrames: MAX_FRAMES, maxPixels: MAX_PIXELS,
       layouts: Object.fromEntries(layoutNames().map((n) => [n, { slots: { landscape: LAYOUTS[n].landscape.length, portrait: LAYOUTS[n].portrait.length }, doc: LAYOUTS[n].doc }])),
-      canvasPresets: CANVAS_PRESETS, overlap: 'unsupported', camera: ['fixed'], backgrounds: ['color', 'image', 'bg3d'], actorCues: ['move', 'actions', 'animations'], quiet: quiet ? [quiet.text + ' CST'] : [],
+      canvasPresets: CANVAS_PRESETS, overlap: 'unsupported', camera: ['fixed'], backgrounds: ['color', 'image', 'bg3d'], actorCues: ['move', 'actions', 'animations', 'lookAt'],
+      lookAt: { default: 'off (no lookAt block = the figures keep their own forward)', modes: ['auto', 'off', '<actor id>'], to: 'timeline[].to = an actor id or "camera"', reserved: LOOKAT_RESERVED, defaults: LOOKAT_DEFAULTS,
+        ranges: Object.fromEntries(Object.entries(LOOKAT_RANGES).map(([k, [d, lo, hi]]) => [k, { default: d, min: lo, max: hi }])) }, quiet: quiet ? [quiet.text + ' CST'] : [],
       vram: { minMiB: MIN_VRAM_MIB, fixedMiB: FIXED, marginMiB: MARGIN, formula: 'gate = max(minMiB, fixedMiB + sum(model MiB of every actor, a repeated file counts again) + optional shared room MiB + marginMiB); model MiB from the VRM file (estimate, x0.6..x1.5)',
         modelMiB: Object.fromEntries(vrmModels().map((f) => [f, estimateCached(`${ASSETS}/vrm/${f}`)?.modelMiB ?? null])) },
       endpoints: ['POST /scenes', 'POST /scenes/validate', 'GET /scenes/<id>', 'GET /scenes/<id>/video.mp4'] };
@@ -66,11 +69,18 @@ export function createScenes(d) {
 
   const pub = (j) => ({ id: j.id, kind: 'scene', state: j.state, progress: j.progress ?? 0, frames: j.frames, videoSec: j.videoSec, renderSec: j.renderSec, renderer: j.renderer, bytes: j.bytes,
     bg3d: j.scene?.background.bg3d, room: j.init?.room, actors: j.scene?.actors.map((a) => ({ id: a.id, vrm: a.vrm })), credit: j.credit || undefined, warnings: j.warnings?.length ? j.warnings : undefined, error: j.error, code: j.errorCode, textures: j.disposeInfo });
+  // what /scenes/validate shows for lookAt: each line's resolved target and each actor's gaze changes (t in scene seconds; null = facing its own forward)
+  const lookView = (scene) => {
+    const segs = buildLookSegments(scene), to = lineTargets(scene);
+    return { lines: scene.timeline.map((l, i) => ({ id: l.id, speaker: l.speaker, to: scene.actors.find((a) => a.id === l.speaker).look ? to[i] : null })),
+      actors: Object.fromEntries(scene.actors.filter((a) => a.look).map((a) => [a.id, { ...a.look, gaze: segs[a.id].map((x) => ({ t: Number.isFinite(x.t) ? +x.t.toFixed(3) : null, target: x.target })) }])) };
+  };
   const planView = (scene) => {
     const { room, gate } = vramFor(scene);
     return { ...estimate(scene, { modelMiB, fixedMiB: FIXED + room }), ...(scene.background.bg3d && { bg3d: scene.background.bg3d, roomMiB: room }), vramGateMiB: gate,
       canvas: scene.canvas, layout: scene.layout, actors: scene.actors.map((a) => ({ id: a.id, vrm: a.vrm, place: a.place })),
-      timeline: scene.timeline.map((l) => ({ id: l.id, speaker: l.speaker, start: +l.start.toFixed(3), end: +l.end.toFixed(3) })), speechSec: +scene.speechDur.toFixed(3) };
+      timeline: scene.timeline.map((l) => ({ id: l.id, speaker: l.speaker, start: +l.start.toFixed(3), end: +l.end.toFixed(3), ...(l.to && { to: l.to }) })), speechSec: +scene.speechDur.toFixed(3),
+      ...(scene.actors.some((a) => a.look) && { lookAt: lookView(scene) }) };
   };
 
   async function readBody(req, res) { let body = ''; for await (const c of req) { body += c; if (body.length > 1e6) { json(res, 413, { error: 'body too large', code: 'E_SCENE_SCHEMA' }); return null; } } return body; }
@@ -139,7 +149,7 @@ export function createScenes(d) {
       const pe = await page.evaluate(() => window.err); if (pe) throw err('E_SCENE_LAYER_FAILED', 'page: ' + pe);
       const { bg3d, config } = sc.background;
       const spec = { firstT: plan.frame(0).t, debugMotion: !!env.SCENES_FRAMELOG,
-        actors: sc.actors.map((a) => ({ id: a.id, name: a.name, url: `/assets/vrm/${a.vrm}`, idle: a.idle, place: a.place, move: a.move, animations: a.animations })),
+        actors: sc.actors.map((a) => ({ id: a.id, name: a.name, url: `/assets/vrm/${a.vrm}`, idle: a.idle, place: a.place, move: a.move, animations: a.animations, look: a.look || null })),
         highlight: sc.highlight, nameplate: sc.nameplate,
         ...(bg3d && { room: { url: `/assets/bg3d/${bg3d}`, config, view: sc.view } }) };
       const init = await withTimeout(page.evaluate((s) => window.initScene(s), spec), loadTimeoutMs, 'loading the scene');
@@ -152,7 +162,7 @@ export function createScenes(d) {
         const applied = await withTimeout(page.evaluate((p) => window.stepScene(p), { t: f.t, dt: 1 / fps, actors: f.actors }), frameTimeoutMs, `frame ${i} (step)`);
         const r = await withTimeout(cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 90 }), frameTimeoutMs, `frame ${i} (screenshot)`);
         fs.writeFileSync(`${fr}/${String(i).padStart(5, '0')}.jpg`, Buffer.from(r.data, 'base64')); job.progress = +((i + 1) / frames).toFixed(3);
-        if (logFrames) logFrames.push({ i, t: +f.t.toFixed(4), speaker: f.speaker, sent: Object.fromEntries(Object.entries(f.actors).map(([id, a]) => [id, { mouth: +a.mouth.toFixed(4), hl: +a.hl.toFixed(4) }])), applied });
+        if (logFrames) logFrames.push({ i, t: +f.t.toFixed(4), speaker: f.speaker, sent: Object.fromEntries(Object.entries(f.actors).map(([id, a]) => [id, { mouth: +a.mouth.toFixed(4), hl: +a.hl.toFixed(4), ...(a.look && { look: a.look }) }])), applied });
       }
       job.renderSec = +((Date.now() - t0) / 1000).toFixed(1);
       if (logFrames) fs.writeFileSync(`${dir}/frames.jsonl`, logFrames.map((x) => JSON.stringify(x)).join('\n') + '\n');
