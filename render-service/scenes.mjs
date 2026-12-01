@@ -5,9 +5,11 @@ import fs from 'node:fs'; import crypto from 'node:crypto'; import { execFile } 
 import { validateScene, buildFramePlan, estimate, SceneValidationError, httpStatusFor, SCENE_LIMITS, CANVAS_PRESETS } from './scene-plan.mjs';
 import { wavInfo, buildTracks, writeWav } from './audio-mix.mjs';
 import { layoutNames, LAYOUTS, SCENE_SCHEMA } from './scene-core.mjs';
+import { estimateCached, sceneVramMiB } from './vram-estimate.mjs';
 
-const RESOURCE_PER_EXTRA_ACTOR_MIB = 150;   // estimated, not measured on the 3090 (design doc 6.3: +100..250 MiB per extra VRM sharing one context)
-export const vramGateMiB = (base, n) => base + RESOURCE_PER_EXTRA_ACTOR_MIB * (n - 1);
+// The VRAM gate of a scene = max(the /jobs gate, estimated need + margin). The need is the fixed part once plus every actor's own VRM (file-based estimate, x0.6..x1.5,
+// never measured on the 3090); the margin is what /jobs' own 1200 MiB gate leaves over a measured single-VRM run (~456 MiB): Strata/llama can grow by that much.
+export const gateMiB = (minMiB, needMiB, marginMiB = 750) => Math.max(minMiB, Math.ceil(needMiB + marginMiB));
 
 /** "HH:MM-HH:MM" in China time (UTC+8) -> {from, to} minutes, or null for '' (no quiet window) */
 export function parseQuiet(s) {
@@ -27,8 +29,11 @@ export function createScenes(d) {
   const env = d.env || process.env;
   const quiet = parseQuiet(env.SCENES_QUIET === undefined ? '08:55-09:30' : env.SCENES_QUIET);
   const frameTimeoutMs = +(env.SCENE_FRAME_TIMEOUT_MS || 30000), loadTimeoutMs = +(env.SCENE_LOAD_TIMEOUT_MS || 180000);
-  const totalTimeoutMs = (frames) => Math.max(+(env.SCENE_TOTAL_TIMEOUT_MIN_S || 300) * 1000, frames * 4000);
+  const totalTimeoutMs = (frames) => Math.max(+(env.SCENE_TOTAL_TIMEOUT_MIN_S ?? 300) * 1000, frames * +(env.SCENE_TOTAL_MS_PER_FRAME ?? 4000));   // whole frame loop: at least 5 min, else 4 s a frame
   const maxActors = Math.min(SCENE_LIMITS.maxActors, +(env.SCENES_MAX_ACTORS || SCENE_LIMITS.maxActors));
+  const FIXED = +(env.SCENES_VRAM_FIXED_MIB ?? 120), MARGIN = +(env.SCENES_VRAM_MARGIN_MIB ?? 750);
+  const modelMiB = d.modelMiB || ((vrm) => estimateCached(`${ASSETS}/vrm/${vrm}`)?.modelMiB ?? 400);   // an unreadable file counts as a big one
+  const vramFor = (scene) => { const models = scene.actors.map((a) => modelMiB(a.vrm)), need = sceneVramMiB(models, FIXED); return { need, gate: gateMiB(MIN_VRAM_MIB, need, MARGIN) }; };
   const ctx = {
     vrmCaps: (n) => { try { return fs.existsSync(`${ASSETS}/vrm/${n}`) ? vrmCaps(`${ASSETS}/vrm/${n}`) : null; } catch { return null; } },
     hasBg: (n) => fs.existsSync(`${ASSETS}/bg/${n}`),
@@ -41,13 +46,14 @@ export function createScenes(d) {
     return { schema: SCENE_SCHEMA, enabled: true, backends: ['vrm'], maxActors, maxLines: SCENE_LIMITS.maxLines, maxFrames: MAX_FRAMES, maxPixels: MAX_PIXELS,
       layouts: Object.fromEntries(layoutNames().map((n) => [n, { slots: { landscape: LAYOUTS[n].landscape.length, portrait: LAYOUTS[n].portrait.length }, doc: LAYOUTS[n].doc }])),
       canvasPresets: CANVAS_PRESETS, overlap: 'unsupported', camera: ['fixed'], quiet: quiet ? [quiet.text + ' CST'] : [],
-      vramGateMiB: Object.fromEntries([1, 2, 3, 4].filter((n) => n <= maxActors).map((n) => [n, vramGateMiB(MIN_VRAM_MIB, n)])),
+      vram: { minMiB: MIN_VRAM_MIB, fixedMiB: FIXED, marginMiB: MARGIN, formula: 'gate = max(minMiB, fixedMiB + sum(model MiB of every actor, a repeated file counts again) + marginMiB); model MiB from the VRM file (estimate, x0.6..x1.5)',
+        modelMiB: Object.fromEntries(vrmModels().map((f) => [f, estimateCached(`${ASSETS}/vrm/${f}`)?.modelMiB ?? null])) },
       endpoints: ['POST /scenes', 'POST /scenes/validate', 'GET /scenes/<id>', 'GET /scenes/<id>/video.mp4'] };
   }
 
   const pub = (j) => ({ id: j.id, kind: 'scene', state: j.state, progress: j.progress ?? 0, frames: j.frames, videoSec: j.videoSec, renderSec: j.renderSec, renderer: j.renderer, bytes: j.bytes,
     actors: j.scene?.actors.map((a) => ({ id: a.id, vrm: a.vrm })), credit: j.credit || undefined, warnings: j.warnings?.length ? j.warnings : undefined, error: j.error, code: j.errorCode, textures: j.disposeInfo });
-  const planView = (scene) => ({ ...estimate(scene), canvas: scene.canvas, layout: scene.layout, actors: scene.actors.map((a) => ({ id: a.id, vrm: a.vrm, place: a.place })),
+  const planView = (scene) => ({ ...estimate(scene, { modelMiB, fixedMiB: FIXED }), vramGateMiB: vramFor(scene).gate, canvas: scene.canvas, layout: scene.layout, actors: scene.actors.map((a) => ({ id: a.id, vrm: a.vrm, place: a.place })),
     timeline: scene.timeline.map((l) => ({ id: l.id, speaker: l.speaker, start: +l.start.toFixed(3), end: +l.end.toFixed(3) })), speechSec: +scene.speechDur.toFixed(3) });
 
   async function readBody(req, res) { let body = ''; for await (const c of req) { body += c; if (body.length > 1e6) { json(res, 413, { error: 'body too large', code: 'E_SCENE_SCHEMA' }); return null; } } return body; }
@@ -65,8 +71,8 @@ export function createScenes(d) {
       if (parts.length === 2) { json(res, 200, { ok: true, warnings: v.warnings, plan: planView(v.scene) }); return true; }
       const wait = quietWait(quiet);
       if (wait) { res.setHeader('retry-after', String(wait)); json(res, 503, { error: `scene rendering is paused during ${quiet.text} CST (the configured quiet window)`, code: 'E_SCENE_QUIET_WINDOW', retryAfter: wait }); return true; }
-      const n = v.scene.actors.length, vram = freeVramMiB();
-      if (vram >= 0 && vram < vramGateMiB(MIN_VRAM_MIB, n)) { json(res, 507, { error: `insufficient free VRAM: ${vram} MiB (need ${vramGateMiB(MIN_VRAM_MIB, n)} for ${n} actors)`, code: 'E_SCENE_RESOURCE' }); return true; }
+      const n = v.scene.actors.length, vram = freeVramMiB(), vf = vramFor(v.scene);
+      if (vram >= 0 && vram < vf.gate) { json(res, 507, { error: `insufficient free VRAM: ${vram} MiB (this ${n}-actor scene needs about ${vf.need} MiB and the gate is ${vf.gate})`, code: 'E_SCENE_RESOURCE' }); return true; }
       if (freeDiskMB() < MIN_DISK_MB) { json(res, 507, { error: `insufficient free disk: ${freeDiskMB()} MB (need ${MIN_DISK_MB})`, code: 'E_SCENE_RESOURCE' }); return true; }
       if (queue.length >= 5) { json(res, 429, { error: 'queue full', code: 'E_SCENE_BUSY' }); return true; }
       const job = { id: crypto.randomBytes(6).toString('hex'), state: 'queued', scene: v.scene, warnings: v.warnings, created: Date.now(), frames: v.scene.frames, videoSec: v.scene.videoSec };
@@ -96,7 +102,7 @@ export function createScenes(d) {
     const dir = `${JOBS}/${job.id}`, fr = `${SHM}/${job.id}`; fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(fr, { recursive: true });
     let browser = null, ok = false;
     try {
-      const vram = freeVramMiB(); if (vram >= 0 && vram < vramGateMiB(MIN_VRAM_MIB, n)) throw err('E_SCENE_RESOURCE', `insufficient free VRAM: ${vram} MiB (need ${vramGateMiB(MIN_VRAM_MIB, n)})`);
+      const vram = freeVramMiB(), vg = vramFor(sc); if (vram >= 0 && vram < vg.gate) throw err('E_SCENE_RESOURCE', `insufficient free VRAM: ${vram} MiB (need ${vg.gate})`);
       const disk = freeDiskMB(); if (disk < MIN_DISK_MB) throw err('E_SCENE_RESOURCE', `insufficient free disk: ${disk} MB (need ${MIN_DISK_MB})`);
       const shm = freeShmMB(); if (shm < MIN_SHM_MB) throw err('E_SCENE_RESOURCE', `insufficient free /dev/shm: ${shm} MB (need ${MIN_SHM_MB})`);
       // 1. audio: every line's samples onto its speaker's track and the mix; each speaker's mouth envelope comes from its own track

@@ -1,0 +1,61 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": {
+    "width": 360,
+    "height": 640,
+    "fps": 12
+  },
+  "pre": 0.5,
+  "post": 0.5,
+  "background": {
+    "color": "#3a4a66"
+  },
+  "layout": {
+    "template": "duo-lr"
+  },
+  "actors": [
+    {
+      "id": "arona",
+      "name": "阿罗娜",
+      "vrm": "arona_toon3c.vrm",
+      "expr": {
+        "happy": 0.3
+      }
+    },
+    {
+      "id": "fish",
+      "name": "大肥鱼",
+      "vrm": "BlueFatFish.vrm"
+    }
+  ],
+  "timeline": [
+    {
+      "speaker": "arona",
+      "audio": "t_a1.wav",
+      "text": "老师好呀！",
+      "expr": {
+        "happy": 1
+      },
+      "action": "nod"
+    },
+    {
+      "speaker": "fish",
+      "audio": "t_b1.wav",
+      "text": "嘿嘿，阿罗娜好。",
+      "gap": 0.4
+    },
+    {
+      "speaker": "arona",
+      "audio": "t_a2.wav",
+      "text": "今天也要加油哦。",
+      "gap": 0.2,
+      "action": "tilt"
+    }
+  ],
+  "highlight": {
+    "enabled": true
+  },
+  "nameplate": {
+    "enabled": true
+  }
+}

@@ -237,9 +237,10 @@ export function buildFramePlan(scene, envelopes) {
   return { frames: scene.frames, fps, pre, frame };
 }
 
-/** Rough numbers for /scenes/validate. Software-rendered runs are 10-100x slower and say nothing about the 3090. */
-export function estimate(scene) {
-  const n = scene.actors.length;
-  return { frames: scene.frames, videoSec: scene.videoSec, estSec: Math.round(7 + 20 + scene.frames * (0.065 + 0.012 * (n - 1))), estVramMiB: 460 + 150 * (n - 1),
-    note: 'estSec/estVramMiB extrapolate /jobs logs (0.056-0.076 s/frame single actor) and are not measurements of /scenes on the 3090' };
+/** Rough numbers for /scenes/validate. Software-rendered runs are 10-100x slower and say nothing about the 3090.
+ *  vram: {modelMiB(vrmFile) -> MiB, fixedMiB} — per-model sizes come from vram-estimate.mjs (file-based, x0.6..x1.5). */
+export function estimate(scene, vram = { modelMiB: () => 400, fixedMiB: 120 }) {
+  const n = scene.actors.length, models = scene.actors.map((a) => vram.modelMiB(a.vrm));
+  return { frames: scene.frames, videoSec: scene.videoSec, estSec: Math.round(7 + 20 + scene.frames * (0.065 + 0.012 * (n - 1))), estVramMiB: Math.round(vram.fixedMiB + models.reduce((s, x) => s + x, 0)),
+    note: 'estSec extrapolates /jobs logs (0.056-0.076 s/frame single actor) and estVramMiB comes from the VRM files (x0.6..x1.5); neither is a measurement of /scenes on the 3090' };
 }
