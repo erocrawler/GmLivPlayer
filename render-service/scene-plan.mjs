@@ -45,6 +45,7 @@ export function validateScene(body, ctx) {
       else { const o = c.orientation === undefined ? 'landscape' : c.orientation; if (!CANVAS_PRESETS[o]) { err('E_SCENE_SCHEMA', 'canvas.orientation', 'orientation must be "landscape" (1280x720) or "portrait" (720x1280)'); w = h = 0; } else ({ width: w, height: h } = CANVAS_PRESETS[o]); }
       if (w && h && w * h > L.maxPixels) err('E_SCENE_PIXELS', 'canvas', `too many pixels (${w * h} > ${L.maxPixels})`);
       canvas = { width: w, height: h, fps: num(c.fps, 24, 1, 30, 'canvas.fps') };
+      if (!Number.isInteger(canvas.fps)) { err('E_SCENE_SCHEMA', 'canvas.fps', 'canvas.fps must be a whole number in [1, 30] (e.g. 12 or 24)'); canvas.fps = 24; }
     } }
   const pre = num(body.pre, 0.6, 0, 10, 'pre'), post = num(body.post, 1, 0, 10, 'post'), gain = num(body.gain, 0.65, 0, 1, 'gain');
 
@@ -101,7 +102,9 @@ export function validateScene(body, ctx) {
     if (a.name !== undefined && (typeof a.name !== 'string' || a.name.length > 24 || /[\u0000-\u001f]/.test(a.name))) err('E_SCENE_SCHEMA', `${p}.name`, 'name must be a string (<=24 chars, no control chars)');
     if (a.face !== undefined && !FACES.includes(a.face)) err('E_SCENE_SCHEMA', `${p}.face`, `face must be one of ${FACES.join(', ')}`);
     if (a.slot !== undefined && !Number.isInteger(a.slot)) err('E_SCENE_LAYOUT_SLOTS', `${p}.slot`, 'slot must be an integer (1 = leftmost)');
-    if (a.pos !== undefined) { if (!isObj(a.pos) || !keysOk(a.pos, ['cx', 'footY', 'h', 'z', 'face', 'plate'], `${p}.pos`)) { if (!isObj(a.pos)) err('E_SCENE_SCHEMA', `${p}.pos`, 'pos must be {cx, footY, h, z?}'); } else { num(a.pos.cx, 0.5, 0, 1, `${p}.pos.cx`); num(a.pos.footY, 0.96, 0, 1.2, `${p}.pos.footY`); num(a.pos.h, 0.8, 0.1, 1.5, `${p}.pos.h`); num(a.pos.z, 1, 0, 9, `${p}.pos.z`); } }
+    if (a.pos !== undefined) { if (!isObj(a.pos) || !keysOk(a.pos, ['cx', 'footY', 'h', 'z', 'face', 'plate'], `${p}.pos`)) { if (!isObj(a.pos)) err('E_SCENE_SCHEMA', `${p}.pos`, 'pos must be {cx, footY, h, z?}'); } else { num(a.pos.cx, 0.5, 0, 1, `${p}.pos.cx`); num(a.pos.footY, 0.96, 0, 1.2, `${p}.pos.footY`); num(a.pos.h, 0.8, 0.1, 1.5, `${p}.pos.h`); num(a.pos.z, 1, 0, 9, `${p}.pos.z`);
+      if (a.pos.face !== undefined && !FACES.includes(a.pos.face)) err('E_SCENE_SCHEMA', `${p}.pos.face`, `face must be one of ${FACES.join(', ')}`);
+      if (a.pos.plate !== undefined && !['above', 'below'].includes(a.pos.plate)) err('E_SCENE_SCHEMA', `${p}.pos.plate`, 'plate must be above or below'); } }
     const scale = a.scale === undefined ? undefined : num(a.scale, 1, 0.3, 2, `${p}.scale`);
     if (a.idle !== undefined && typeof a.idle !== 'boolean') err('E_SCENE_SCHEMA', `${p}.idle`, 'idle must be true or false');
     const expr = checkExpr(a.expr, caps, `${p}.expr`, err);
