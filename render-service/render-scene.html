@@ -18,6 +18,7 @@ import { VrmBody } from '/dist-multi/vrm.js'
 import { placeActor, highlightAt, plateAnchor, lerp, lerpHex, CAMERA, FACE_YAW_DEG } from '/scene-core.mjs'
 import { resolveMove, moveAt } from '/scene-motion.mjs'
 import { actorClips, animationLoader } from '/scene-clips.mjs'
+import { D2R, dirAngles, lookAngles, boneShares, eyeTurn } from '/scene-look.mjs'
 const q=new URLSearchParams(location.search), W=+q.get('w'), H=+q.get('h');
 const canvas=document.getElementById('stage'); canvas.width=W; canvas.height=H; canvas.style.width=W+'px'; canvas.style.height=H+'px';
 if(q.get('bg')) document.body.style.backgroundImage=`url(${q.get('bg')})`; else if(q.get('bgc')) document.body.style.background=q.get('bgc');
@@ -40,6 +41,48 @@ function makePlate(a,spec){
   return el;
 }
 function stylePlate(a,np,k){ const el=a.plate; if(!el) return; el.style.background=lerpHex(np.bg,np.activeBg,k); el.style.color=lerpHex(np.color,np.activeColor,k); el.style.opacity=String(lerp(np.opacity,np.activeOpacity,k)) }
+// ---- look-at (arona-scene/1 lookAt; the plan says WHO each actor looks at and how far into the turn it is, this is the geometry) ----
+// All angles are taken in the actor's own frame: the Group's inverse matrix maps both eyes into it, +z is the way the figure faces (layout face / walk yaw
+// included), so a layout, a room, a walk or a highlight scale cannot make the turn wrong. The rotation is then PREMULTIPLIED onto head/neck/spine/chest, i.e.
+// added to whatever the single-actor player (idle sway, built-in actions) and a VRMA upper layer already wrote this frame — nothing below the chest is touched.
+const _p=new THREE.Vector3(), _t=new THREE.Vector3(), _inv=new THREE.Matrix4(), _qa=new THREE.Quaternion(), _qb=new THREE.Quaternion(), AX=new THREE.Vector3(1,0,0), AY=new THREE.Vector3(0,1,0), AZ=new THREE.Vector3(0,0,1);
+const EYE_YAW_SIGN=1;   // VRMLookAt yaw (deg) sign relative to this page's yaw (see docs/scenes.md, look-at notes)
+function eyeRestOf(vrm,height){      // the point the figure looks FROM / is looked AT, in group space at rest: between the eye bones, else just above the head joint
+  const hu=vrm.humanoid, L=hu.getNormalizedBoneNode('leftEye'), R=hu.getNormalizedBoneNode('rightEye');
+  if(L&&R) return L.getWorldPosition(new THREE.Vector3()).add(R.getWorldPosition(new THREE.Vector3())).multiplyScalar(0.5);
+  return hu.getNormalizedBoneNode('head').getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0,0.04*height,0));
+}
+const _ma=new THREE.Matrix4(), _mb=new THREE.Matrix4(), _qy=new THREE.Quaternion(), _sv=new THREE.Vector3(), _pv=new THREE.Vector3(), TRACK_N=5;
+function matAt(a,t,out){ const q=poseAt(a,t,a.hNow); return out.compose(_pv.set(q.x,q.y,q.z),_qy.setFromAxisAngle(AY,q.ry),_sv.setScalar(q.s)) }
+// raw yaw/pitch from a's eyes to target id, with a's and the target's Groups as they were at time `at` (null = right now: the matrices place() has just set)
+function rawToward(a,id,at){
+  if(id==null) return null;
+  const b=id==='camera'?null:actors.get(id); if(id!=='camera'&&!b?.eyeRest) return null;
+  if(at==null){ if(b) _t.copy(b.eyeRest).applyMatrix4(b.group.matrixWorld); else _t.copy(camera.position); _inv.copy(a.group.matrixWorld).invert() }
+  else{ if(b) _t.copy(b.eyeRest).applyMatrix4(matAt(b,at,_mb)); else _t.copy(camera.position); _inv.copy(matAt(a,at,_ma)).invert() }
+  _p.copy(_t).applyMatrix4(_inv).sub(a.eyeRest); return dirAngles([_p.x,_p.y,_p.z]);
+}
+// The turn for this frame. When the actor or its target is walking / turning, the geometry is averaged over the last trackMs (TRACK_N samples, each from the
+// Groups' poses at that time — poseAt is a pure function of t): the head follows a moving target with a reaction lag and its speed stays bounded, with no
+// state carried from frame to frame (frames still render in any order). Standing figures take the single current sample, so nothing changes for them.
+function computeLook(a,lk,t){
+  const P=a.look, W=P.trackMs/1000, moving=[a.id,lk.to,lk.from].some(id=>id&&id!=='camera'&&actors.get(id)?.moves.length);
+  if(!(W>0)||!moving) return lookAngles(rawToward(a,lk.from),rawToward(a,lk.to),lk.k,P);
+  const sum={yaw:0,pitch:0,eyeYaw:0,eyePitch:0};
+  for(let j=0;j<TRACK_N;j++){ const at=t-W*j/(TRACK_N-1), r=lookAngles(rawToward(a,lk.from,at),rawToward(a,lk.to,at),lk.k,P); for(const k in sum) sum[k]+=r[k]/TRACK_N }
+  return sum;
+}
+function applyLook(a){
+  const L=a.lookNow; if(!L) return;
+  for(const [name,share] of Object.entries(a.lookShares)){ const bone=a.body.bones[name]; if(!bone||!share) continue;
+    _qa.setFromAxisAngle(AY,L.yaw*share*D2R); _qb.setFromAxisAngle(AX,-a.body.flip*L.pitch*share*D2R);   // yaw about the parent's up axis, pitch about the bone's own x (VrmBody's own sign convention: -flip)
+    bone.quaternion.premultiply(_qb).premultiply(_qa) }
+  // eyes: the part of the turn the head's limit left over, as far as the model's own eye range allows (VRMLookAt maps an input angle to a much smaller real
+  // eye rotation: rangeMap.outputScale at inputMaxValue, ~10 deg at 90), so the input is scaled up by that ratio. Yaw only: it is what a turn leaves over.
+  const la=a.vrm.lookAt, w=a.look.eyeWeight, R=a.eyeMap;
+  if(la&&R&&w>0) la.yaw=Math.max(-R.inMax,Math.min(R.inMax,la.yaw+EYE_YAW_SIGN*eyeTurn(L.eyeYaw,w,R.real)*R.inMax/R.real));
+}
+function eyeMapOf(vrm){ const m=vrm.lookAt?.applier?.rangeMapHorizontalOuter; if(!vrm.lookAt) return null; const inMax=m?.inputMaxValue>0?m.inputMaxValue:90, real=m?.outputScale>0?Math.min(m.outputScale,30):10; return {inMax,real} }
 window.initScene=async(spec)=>{
   S=spec;
   R=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,premultipliedAlpha:true,preserveDrawingBuffer:true});
@@ -57,8 +100,10 @@ window.initScene=async(spec)=>{
     body.renderer=NOOP_RENDERER; body.canvas=canvas; body.roomReady=true;      // body.render() now only writes the pose
     const vrm=body.getVRM(), group=new THREE.Group(); group.add(vrm.scene); scene.add(group);
     const box=new THREE.Box3().setFromObject(vrm.scene);   // the figure's real extent: VrmBody's own gauge is a head-and-torso estimate that undershoots a chibi (the fish), and a skinned bbox can come out empty (Arona: 0.001), so the taller of the two
-    const a={id:s.id,name:s.name,body,player,vrm,group,place:s.place,gauge:{height:Math.max(body.gauge.height,box.max.y-box.min.y),feetY:body.gauge.feetY},moves:s.move||[], face:FACE_YAW_DEG[s.place.face]||0, plate:null,idx};
+    const a={look:s.look||null,lookNow:null,id:s.id,name:s.name,body,player,vrm,group,place:s.place,gauge:{height:Math.max(body.gauge.height,box.max.y-box.min.y),feetY:body.gauge.feetY},moves:s.move||[], face:FACE_YAW_DEG[s.place.face]||0, plate:null,idx};
     if(s.animations?.length) a.clips=await actorClips(vrm,s.animations,loadAnimation);
+    if(a.look){ group.updateMatrixWorld(true); a.eyeRest=eyeRestOf(vrm,a.gauge.height); a.headRestQ=vrm.humanoid.getRawBoneNode('head').getWorldQuaternion(new THREE.Quaternion()); a.eyeRestQ=vrm.humanoid.getRawBoneNode('leftEye')?.getWorldQuaternion(new THREE.Quaternion());
+      a.eyeMap=eyeMapOf(vrm); a.lookShares=boneShares(a.look,{neck:!!body.bones.neck,chest:!!body.bones.chest}) }
     if(spec.nameplate.enabled) a.plate=makePlate(a,spec);
     actors.set(s.id,a); order.push(a);
     info.push({id:s.id,gauge:a.gauge,expressions:player.expressions.map(e=>e.id)});
@@ -72,7 +117,7 @@ window.initScene=async(spec)=>{
   for(const a of order){
     a.mats=collectMaterials(a.vrm.scene);
     a.moves=resolveMove(a.moves,a.roomFit?.origin,room?.facing??0,room?.units??1,a.face);
-    if(a.clips) a.body.onBeforeRender=()=>a.clips.apply(a.t);
+    if(a.clips||a.look) a.body.onBeforeRender=()=>{ a.clips?.apply(a.t); applyLook(a) };
   }
   place(order.map(a=>[a,{hl:0}]),firstT);
   // settle before frame 0: the springs (hair, skirts) start from the pose they were loaded in, at the origin; moving the figure to its place
@@ -88,27 +133,28 @@ function draw(a,dt,t) {
   a.player.draw(dt);
   a.clips?.restore();
 }
+// where actor a's Group is at scene time t (h = its highlight factors): the single source of truth for place() AND for look-at's tracking samples
+function poseAt(a,t,h){
+  const m=moveAt(a.moves,t,a.face);
+  if(room){
+    // Room lighting and real depth are shared; highlighting never lifts,
+    // rescales or pushes actors through the floor or props.
+    const { origin, scale }=a.roomFit, { units, facing }=room, c=Math.cos(facing), s=Math.sin(facing);
+    return {x:origin.x+(c*m.x+s*m.z)*units,y:origin.y+m.y*units-a.gauge.feetY*scale,z:origin.z+(-s*m.x+c*m.z)*units,s:scale,ry:facing+m.yaw*Math.PI/180};
+  }
+  const P=placeActor(a.place,{aspect:W/H},a.gauge,{scale:h.scale,lift:h.lift,dz:h.dz});
+  // Motion uses the unhighlighted physical scale, so a speaker change
+  // can't change a path or stride.
+  const units=a.moves.length?placeActor(a.place,{aspect:W/H},a.gauge).s*a.gauge.height/1.35:0;
+  return {x:P.x+m.x*units,y:P.y+m.y*units,z:P.z+m.z*units,s:P.s,ry:m.yaw*Math.PI/180};
+}
 function place(list,t){
   for(const [a,st] of list){
-    const h=highlightAt(S.highlight,st.hl), m=moveAt(a.moves,t,a.face);
+    const h=highlightAt(S.highlight,st.hl), q=poseAt(a,t,h);
     let bright=h.bright;
-    if(room){
-      // Room lighting and real depth are shared; highlighting never lifts,
-      // rescales or pushes actors through the floor or props.
-      const { origin, scale }=a.roomFit, { units, facing }=room, c=Math.cos(facing), s=Math.sin(facing);
-      a.group.position.set(origin.x+(c*m.x+s*m.z)*units,origin.y+m.y*units-a.gauge.feetY*scale,origin.z+(-s*m.x+c*m.z)*units);
-      a.group.scale.setScalar(scale);
-      a.group.rotation.y=facing+m.yaw*Math.PI/180;
-      bright=S.highlight.enabled?h.bright:1;
-    }else{
-      const P=placeActor(a.place,{aspect:W/H},a.gauge,{scale:h.scale,lift:h.lift,dz:h.dz});
-      // Motion uses the unhighlighted physical scale, so a speaker change
-      // can't change a path or stride.
-      const units=a.moves.length?placeActor(a.place,{aspect:W/H},a.gauge).s*a.gauge.height/1.35:0;
-      a.group.position.set(P.x+m.x*units,P.y+m.y*units,P.z+m.z*units);
-      a.group.scale.setScalar(P.s);
-      a.group.rotation.y=m.yaw*Math.PI/180;
-    }
+    a.hNow=h;
+    a.group.position.set(q.x,q.y,q.z); a.group.scale.setScalar(q.s); a.group.rotation.y=q.ry;
+    if(room) bright=S.highlight.enabled?h.bright:1;
     setBrightness(a,bright);
     a.last={bright,scale:a.group.scale.x,dz:a.group.position.z,hl:st.hl};
     stylePlate(a,S.nameplate,Math.min(1,st.hl));
@@ -126,11 +172,13 @@ function followPlate(a){
   a.plate.style.bottom='auto';
   a.plate.style.top=Math.max(2,Math.min(H-height-2,(1-p.y)*H/2+(above?-height-3:3)))+'px';
 }
-// frame: {t, dt, actors:{id:{mouth, hl, expr?, acts?}}}
+// frame: {t, dt, actors:{id:{mouth, hl, expr?, acts?, look?:{to, from, k}}}}
 window.stepScene=(frame)=>{
   const t=frame.t??0, list=[];
   for(const a of order){ const f=frame.actors[a.id]||{mouth:0,hl:0}; if(f.expr!==undefined) a.player.setExpressions(f.expr); list.push([a,f]) }
   place(list,t);
+  if(list.some(([a,f])=>a.look&&f.look)){ for(const [a] of list) a.group.updateMatrixWorld(true) }   // the targets' eyes are read from the matrices place() just set
+  for(const [a,f] of list) a.lookNow=a.look&&f.look?computeLook(a,f.look,t):null;
   const applied={};
   for(const [a,f] of list){
     const bodyClip=a.clips?.activeBody(t)??false;
@@ -143,6 +191,14 @@ window.stepScene=(frame)=>{
     };
   }
   scene.updateMatrixWorld(true);
+  if(S.debugMotion) for(const a of order){      // measured after the pose, on the RAW skeleton (the one that is drawn; a VRMA clip's restore() puts the normalized bones back): head forward in world space, eyes, feet — for the look-at / no-slide checks
+    const hd=a.vrm.humanoid.getRawBoneNode('head'), o=applied[a.id], P=v=>v.toArray().map(x=>+x.toFixed(5)), w=n=>P(a.vrm.humanoid.getRawBoneNode(n).getWorldPosition(new THREE.Vector3()));
+    o.feet={l:w('leftFoot'),r:w('rightFoot')};
+    if(a.look){ hd.getWorldQuaternion(_qa); _qa.multiply(_qb.copy(a.headRestQ).invert());
+      o.look={on:!!a.lookNow, turn:a.lookNow&&{yaw:+a.lookNow.yaw.toFixed(3),pitch:+a.lookNow.pitch.toFixed(3),eyeYaw:+a.lookNow.eyeYaw.toFixed(3),eyePitch:+a.lookNow.eyePitch.toFixed(3)},
+        eye:P(a.eyeRest.clone().applyMatrix4(a.group.matrixWorld)), head:w('head'), fwd:P(AZ.clone().applyQuaternion(_qa)), gyaw:+a.group.rotation.y.toFixed(5), lookAtYaw:a.vrm.lookAt?+a.vrm.lookAt.yaw.toFixed(3):null,eyeMap:a.eyeMap,
+        eyeFwd:a.eyeRestQ?P(AZ.clone().applyQuaternion(a.vrm.humanoid.getRawBoneNode('leftEye').getWorldQuaternion(_qa).multiply(_qb.copy(a.eyeRestQ).invert()))):null} }
+  }
   for(const a of order) followPlate(a);
   R.render(scene,camera);
   return applied;

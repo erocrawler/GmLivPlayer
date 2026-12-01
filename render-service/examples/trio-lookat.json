@@ -1,0 +1,18 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": { "orientation": "landscape", "fps": 24 },
+  "pre": 0.5, "post": 0.8,
+  "background": { "color": "#3a4a66" },
+  "layout": { "template": "trio", "overrides": { "fish": { "scale": 0.95 } } },
+  "lookAt": { "mode": "auto", "maxYawDeg": 35, "easeMs": 250 },
+  "actors": [
+    { "id": "arona", "name": "阿罗娜", "vrm": "arona_toon3c.vrm" },
+    { "id": "fish",  "name": "大肥鱼", "vrm": "BlueFatFish.vrm" },
+    { "id": "miku",  "name": "初音",   "vrm": "HatsuneMikuNT.vrm", "slot": 3 }
+  ],
+  "timeline": [
+    { "speaker": "arona", "to": "miku", "audio": "t_a1.wav", "text": "初音，今天的客人你认识吗？" },
+    { "speaker": "miku",  "audio": "t_c1.wav", "gap": 0.35, "text": "（回答阿罗娜：auto = 上一位说话人）" },
+    { "speaker": "fish",  "to": "camera", "audio": "t_b1.wav", "gap": 0.4, "text": "（对着镜头）大家好。" }
+  ]
+}
