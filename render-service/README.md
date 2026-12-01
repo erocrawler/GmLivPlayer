@@ -21,6 +21,13 @@ Offline, frame-stepped video renderer built on this player: a small Node HTTP se
     RENDER_ROOT/assets/{vrm,audio,bg,anim,bg3d}/   uploaded via PUT /assets/<kind>/<name>
     RENDER_ROOT/jobs/           outputs
 
+This directory is FLAT (server.mjs next to render.html, fx.js, scene-*.mjs …) but the host is not: the Node files go to
+`RENDER_ROOT/service/`, the page files to `RENDER_ROOT/player/` (the static root; `PLAYER=ROOT+'/player'` in server.mjs).
+`tools/stage-host-layout.sh <dir>` builds the host layout from this directory; the file mapping, deployment and rollback
+are in [docs/DEPLOY-3090.md](docs/DEPLOY-3090.md). Multi-actor scenes (`POST /scenes`) are in [docs/scenes.md](docs/scenes.md);
+their unit tests: `node --test "test/*.test.mjs"` (from this directory, plain Node, no dependencies).
+`docs/SYNC-2026-12-01.md` records how this directory was brought in line with the host.
+
 `dist-multi` is the library build: `npx vite build --outDir dist-multi`. Node dependencies of the service: `playwright-core`.
 Run with `--use-gl=angle --use-angle=gl-egl --enable-gpu --ignore-gpu-blocklist` (set in server.mjs) for GPU rendering; the
 mouth envelope is the player's own `envelope()` ported to node, so lipsync matches the browser player.
