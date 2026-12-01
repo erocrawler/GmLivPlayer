@@ -228,7 +228,7 @@ curl -s -H "x-render-key: $K" $B/scenes/$ID/video.mp4 -o scene.mp4
 | 文件 | 去向 | 大小 |
 |---|---|---|
 | `service/scenes.mjs`、`service/scene-plan.mjs`、`service/audio-mix.mjs`、`service/vram-estimate.mjs` | `/workspace/plana-render/service/` | ≈ 50 KB |
-| `player/render-scene.html`、`player/scene-{core,motion,clips,room}.mjs` | `/workspace/plana-render/player/`（**注意是 player/，静态站根**） | ≈ 31 KB |
+| `player/render-scene.html`、`player/scene-{core,motion,clips,room,look}.mjs` | `/workspace/plana-render/player/`（**注意是 player/，静态站根**） | ≈ 31 KB |
 | `service/server.mjs`（补丁：+6 行/−2 行，见 `git diff main -- service/server.mjs`） | 先传成 `server-new.mjs`，`node --check`，备份后 `mv` | 55 KB |
 
 VRMA 路径复用 `/jobs` 已用的 `@pixiv/three-vrm-animation`，房间需包含 `VrmBody.setRoom` 的现有 `dist-multi`。
