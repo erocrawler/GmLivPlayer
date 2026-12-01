@@ -160,3 +160,17 @@ test('frame plan is stateless: frame(i) does not depend on which frames were ask
   const seq = Array.from({ length: p.frames }, (_, i) => JSON.stringify(p.frame(i))); const rnd = [...seq.keys()].sort(() => Math.random() - 0.5).map((i) => [i, JSON.stringify(p.frame(i))]);
   for (const [i, s] of rnd) assert.equal(s, seq[i]);
 });
+
+// ---- S3 (pre-deploy review): values that used to pass silently ----
+const customPos = (o) => duo({ layout: { template: 'custom' }, actors: [{ id: 'a', vrm: 'x.vrm', pos: { cx: 0.3, footY: 0.9, h: 0.8, ...o } }, { id: 'b', vrm: 'y.vrm', pos: { cx: 0.7, footY: 0.9, h: 0.8 } }] });
+test('actors[].pos.face / pos.plate are checked (they used to pass any value and act as the default)', () => {
+  for (const [k, v] of [['face', 'up'], ['face', 5], ['face', null], ['plate', 'sideways'], ['plate', true]]) {
+    const e = first(customPos({ [k]: v })); assert.ok(e, `pos.${k}=${JSON.stringify(v)} must be rejected`); assert.equal(e.code, 'E_SCENE_SCHEMA'); assert.equal(e.path, `actors[0].pos.${k}`);
+  }
+  for (const f of ['left', 'right', 'camera']) for (const p of ['above', 'below']) assert.equal(first(customPos({ face: f, plate: p })), null, `${f}/${p}`);
+});
+test('canvas.fps must be a whole number (7.3 used to pass); whole numbers 1..30 still do', () => {
+  for (const f of [7.3, 12.5, 24.0001]) { const e = first(duo({ canvas: { orientation: 'landscape', fps: f } })); assert.ok(e, `fps ${f}`); assert.equal(e.code, 'E_SCENE_SCHEMA'); assert.equal(e.path, 'canvas.fps'); }
+  for (const f of [1, 12, 24, 30]) assert.equal(first(duo({ canvas: { orientation: 'landscape', fps: f } })), null, `fps ${f}`);
+  assert.equal(first(duo({ canvas: { orientation: 'landscape', fps: 0 } })).path, 'canvas.fps'); assert.equal(first(duo({ canvas: { orientation: 'landscape', fps: 31 } })).path, 'canvas.fps'); assert.equal(first(duo({ canvas: { orientation: 'landscape', fps: '24' } })).path, 'canvas.fps');
+});
