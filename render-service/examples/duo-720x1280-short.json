@@ -1,0 +1,51 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": {
+    "orientation": "portrait",
+    "fps": 24
+  },
+  "pre": 0.3,
+  "post": 0.3,
+  "background": {
+    "color": "#3a4a66"
+  },
+  "layout": {
+    "template": "duo-lr"
+  },
+  "actors": [
+    {
+      "id": "arona",
+      "name": "阿罗娜",
+      "vrm": "arona_toon3c.vrm",
+      "expr": {
+        "happy": 0.3
+      }
+    },
+    {
+      "id": "fish",
+      "name": "大肥鱼",
+      "vrm": "BlueFatFish.vrm"
+    }
+  ],
+  "timeline": [
+    {
+      "speaker": "arona",
+      "audio": "t_b2.wav",
+      "text": "全分辨率。",
+      "expr": {
+        "happy": 1
+      }
+    },
+    {
+      "speaker": "fish",
+      "audio": "t_a2.wav",
+      "gap": 0.2
+    }
+  ],
+  "highlight": {
+    "enabled": true
+  },
+  "nameplate": {
+    "enabled": true
+  }
+}

@@ -1,0 +1,220 @@
+# POST /scenes —— VRM 多角色同屏对话（arona-scene/1，MVP）
+
+> 一个 Chromium、一个 WebGL 渲染器、一个相机、一个 Scene，里面站 1–4 个 VRM 角色；每个角色有自己的口型、表情、待机；说话人高亮、名牌、单条混音音轨。
+> `/jobs` 一字不改；`/scenes` 与它共用素材上传（`PUT /assets/...`）、`/info`、队列与资源门槛、署名、ffmpeg 封装。
+> 状态：**MVP，已在本机软渲染（Mesa llvmpipe）离线验证，未在 3090 实测、未部署。**
+
+## 1. 它是什么 / 不是什么
+
+| 是 | 不是（MVP 不做） |
+|---|---|
+| 仅 VRM（`backend` 只能是 `vrm`，别的 → `E_SCENE_BACKEND_MIX`） | LivLiv / Live2D 角色（它们的页面互不兼容，仍走 `/jobs`） |
+| 1–4 个角色同屏，布局模板 `solo / duo-lr / trio / quad / custom` | 5–6 人 |
+| 固定镜头（`camera.mode:"fixed"`） | 镜头切换、说话人特写 |
+| 一次一个人说话；时间轴重叠 → `E_SCENE_OVERLAP_LIMIT` 报错 | 抢话（重叠对白） |
+| 平面背景（纯色/已上传图片） | 3D 房间 `bg3d`、`filter` 滤镜 |
+| 名牌（DOM 覆盖层，随截图一起出） | 字幕烧录（仍由阿罗娜侧后期烧） |
+| 入场/退场没有；角色一直在 | 入退场 |
+
+## 2. 端点
+
+| 方法 路径 | 作用 |
+|---|---|
+| `POST /scenes/validate` | 干跑：校验 + 解析后的计划（帧数、站位、每句起止、估算耗时/显存/门槛）。**不排队、不占资源、不看静默时段。** |
+| `POST /scenes` | 校验 → 门槛 → 排队（与 `/jobs` 共用一个队列，≤5，一次跑一个）。202 返回 `{id,state,plan}` |
+| `GET /scenes/<id>` | `{state: queued/running/done/error, progress, frames, videoSec, renderSec, renderer, bytes, actors[], credit, warnings[], error, code, textures}` |
+| `GET /scenes/<id>/video.mp4` | 成片（`done` 后） |
+| `GET /info` | 旧字段**原样不变**；新增 `scenes` 块：schema、backends、maxActors、layouts、canvasPresets、overlap、camera、quiet、vram（门槛公式与每个模型的估算 MiB） |
+
+鉴权头与 `/jobs` 相同（`x-render-key`）。
+
+## 3. 请求体 `arona-scene/1`
+
+**未知键一律 400（`E_SCENE_SCHEMA`），不会静默失效。**
+
+| 路径 | 类型/范围 | 默认 | 说明 |
+|---|---|---|---|
+| `schema` | `"arona-scene/1"` | 必填 | |
+| `canvas` | `{orientation?, width?, height?, fps?}` | 横屏 1280×720、24 fps | 要么给 `orientation:"landscape"/"portrait"`（1280×720 / 720×1280），要么 `width`+`height`（64–2048，像素≤2.2e6）；`fps` 1–30。宽≥高选横屏站位表，否则竖屏表 |
+| `pre` / `post` | 0–10 s | 0.6 / 1.0 | 首句前/末句后的静默（同 `/jobs`） |
+| `background` | `{color:"#rrggbb"}` 或 `{image:"<已上传 bg 素材>"}` | `#20222b` | 二选一 |
+| `layout.template` | `solo / duo-lr / trio / quad / custom` | 按人数：1→solo 2→duo-lr 3→trio 4→quad | `custom` 每个 actor 必须给 `pos` |
+| `layout.overrides.<actorId>` | `{cx, footY, h, z, face, scale, plate}` | — | 覆盖模板里该角色的站位 |
+| `actors[]` | 1–4 个 | 必填 | 见下 |
+| `actors[].id` | `^[a-z][a-z0-9_]{0,19}$` | 必填 | 唯一 |
+| `actors[].vrm` | `/info.vrmModels` 的键（带后缀） | 必填 | 同一个文件可以出现多次（各自独立加载） |
+| `actors[].name` | ≤24 字 | = id | 名牌文字 |
+| `actors[].slot` | 整数，1 = 最左 | 按顺序补空位 | 模板槽位 |
+| `actors[].pos` | `{cx, footY, h, z?, face?, plate?}` | — | 自定义站位（画布比例：`cx` 水平中心；`footY` 脚线，自上而下；`h` 全身高占画布高；`z` 层，大者在前） |
+| `actors[].face` | `left / right / camera` | 模板给 | 朝向（绕 y 轴 ∓22°） |
+| `actors[].scale` | 0.3–2 | 1 | |
+| `actors[].idle` | bool | `true` | 呼吸/眨眼/摆动（复用单人页面的待机，各角色随机相位互不同步） |
+| `actors[].expr` | `{表情id: 0–1}` | `{}` | 默认表情，校验于该模型的 `/info` 表情表 |
+| `timeline[]` | 1–60 条 | 必填 | 一条 = 一句话（一个说话人） |
+| `timeline[].speaker` | actor id | 必填 | |
+| `timeline[].audio` / `.duration` | 已上传 16-bit PCM WAV 名 / 静默秒数 | **二选一** | 音频由上游先合成好（阿罗娜只用 qwen 克隆音） |
+| `timeline[].start` / `.gap` | 绝对起点秒 / 与上一句结束的间隔秒 | 首句 0，其余 `gap=0.3` | 二选一；`gap` 为负或起点早于上一句结束 → 报错（不抢话）；起点量化到帧栅格 |
+| `timeline[].text` | ≤200 字 | `""` | 仅记录/将来字幕用，**不烧录** |
+| `timeline[].expr` | `{表情id: 0–1}` | — | 句首起生效，句末 +0.25 s 回到该角色默认表情（若下一句更早则不回） |
+| `timeline[].action` | `nod/shake/tilt/hop/shy` | — | 句首触发一次 |
+| `highlight` | `{enabled, dim, scaleSpeaker, scaleOthers, back, lift, ease, hold, lead}` | 开；0.78 / 1.03 / 0.98 / 0.15 m / 0 / 0.25 s / 0.35 s / 0 | 说话人亮度 1.0、其余 `dim`；缩放 speaker/others；非说话人沿景深后移 `back`（米，补偿透视不变小）；`ease` 渐变时长；`hold` 说完后继续亮多久 |
+| `nameplate` | `{enabled, pos, fontSize, color, activeColor, bg, activeBg, opacity, activeOpacity}` | 开；`auto`；0.034（占画布短边）| `pos`: `auto`（模板决定，后排在头顶）/`above`/`below` |
+| `camera` | `{mode:"fixed"}` | 固定 | 其它值 → 400 |
+| `gain` | 0–1 | 0.65 | 口型包络增益（同 `/jobs`） |
+
+署名：服务端按所用模型**固定烧录**（同 `/jobs` 的 `VRM_CREDIT`，多模型合并去重），请求不能改/关。
+
+### 3.1 布局模板（画布比例；`z` 大者在前）
+
+| 模板 | 横屏 `(cx, footY, h, z)` | 竖屏 |
+|---|---|---|
+| `solo` | (.50 .915 .82 1) | (.50 .93 .60 1) |
+| `duo-lr` | 左 (.30 .915 .80 1)→右，右 (.70 …)← | (.28 .93 .48)(.72 .93 .48) |
+| `trio` | (.20 .915 .68 1)(.50 .925 .76 **2**)(.80 .915 .68 1) | 金字塔：前左 (.27 .93 .46 2)、后中 (.50 .66 .36 1，名牌在头顶)、前右 (.73 .93 .46 2) |
+| `quad` | (.14/.38/.62/.86  .915 .60 1) | 2×2：后排 (.28/.72  .60 .30 1，名牌在头顶)，前排 (.28/.72  .93 .40 2) |
+| `custom` | 每个 actor 的 `pos` | 同 |
+
+站位校验（`E_SCENE_LAYOUT_BOUNDS`）：按"宽≈0.36×高"估算每个人的外框，出画>15% 或同层两人外框重叠>40% 报错。**宽体 chibi 模型（如 BlueFatFish，实际宽≈0.6×高）在紧凑模板里会比估算更挤，用 `layout.overrides.<id>.scale` / `cx` 调。**
+
+### 3.2 三人示例（`examples/trio-1280x720.json`，已通过 `/scenes/validate`）
+
+```json
+{
+  "schema": "arona-scene/1",
+  "canvas": { "orientation": "landscape", "fps": 24 },
+  "pre": 0.6, "post": 1.0,
+  "background": { "color": "#3a4a66" },
+  "layout": { "template": "trio", "overrides": { "fish": { "scale": 0.95 } } },
+  "actors": [
+    { "id": "arona", "name": "阿罗娜", "vrm": "arona_toon3c.vrm", "expr": { "happy": 0.25 } },
+    { "id": "fish",  "name": "大肥鱼", "vrm": "BlueFatFish.vrm" },
+    { "id": "miku",  "name": "初音",   "vrm": "HatsuneMikuNT.vrm", "slot": 3 }
+  ],
+  "timeline": [
+    { "speaker": "arona", "audio": "t_a1.wav", "text": "老师们好，今天有两位客人来做客哦。", "expr": { "happy": 1 }, "action": "nod" },
+    { "speaker": "fish",  "audio": "t_b1.wav", "text": "嘿嘿，大家好。", "gap": 0.4, "action": "tilt" },
+    { "speaker": "miku",  "audio": "t_c1.wav", "text": "我也来啦！", "gap": 0.3 },
+    { "speaker": "arona", "audio": "t_a2.wav", "text": "那我们开始吧。", "gap": 0.6, "expr": { "happy": 1 } }
+  ],
+  "highlight": { "enabled": true, "dim": 0.78, "scaleSpeaker": 1.03, "scaleOthers": 0.98, "back": 0.15, "ease": 0.25, "hold": 0.35 },
+  "nameplate": { "enabled": true, "pos": "auto" },
+  "camera": { "mode": "fixed" },
+  "gain": 0.65
+}
+```
+
+## 4. 错误码
+
+回包：HTTP 状态 + `{"error","code","path","errors":[{code,path,message}…],"warnings":[…]}`；`errors` 列出**所有**发现的问题，`code/path` 是第一个。
+
+| code | HTTP | 触发 |
+|---|---|---|
+| `E_SCENE_SCHEMA` | 400 | 未知键、类型/范围错、`schema` 不对、`camera.mode` 不是 fixed、背景素材不存在、`timeline` 条数 |
+| `E_SCENE_ACTOR_COUNT` | 400 | actors 不在 1..4（`SCENES_MAX_ACTORS` 可再压低） |
+| `E_SCENE_ACTOR_DUP` | 400 | actor id 重复或不符 `^[a-z][a-z0-9_]{0,19}$` |
+| `E_SCENE_ACTOR_MODEL` | 400 | `vrm` 不是 `/info.vrmModels` 里的文件 |
+| `E_SCENE_BACKEND_MIX` | 400 | `backend` 不是 `vrm`（同场景只支持 VRM） |
+| `E_SCENE_LAYOUT_UNKNOWN` | 400 | 模板名不在 `/info.scenes.layouts` |
+| `E_SCENE_LAYOUT_SLOTS` | 400 | 槽位不够/重复/越界、`custom` 缺 `pos`、overrides 指向不存在的 actor |
+| `E_SCENE_LAYOUT_BOUNDS` | 400 | 出画 >15% 或同层重叠 >40% |
+| `E_SCENE_LINE_SPEAKER` | 400 | `speaker` 不是 actor id |
+| `E_SCENE_AUDIO_MISSING` | 400 | 音频素材不存在 / 没给 `audio`·`duration` / 两个都给 |
+| `E_SCENE_AUDIO_FORMAT` | 400 | 不是 16-bit PCM WAV |
+| `E_SCENE_EXPR_UNKNOWN` / `E_SCENE_MOTION_UNKNOWN` | 400 | 表情/动作不在该模型的能力表（报错里列出可用项） |
+| `E_SCENE_TIME_ORDER` | 400 | `start<0`、首句负 gap、`start` 早于上一句 `start` |
+| `E_SCENE_OVERLAP_LIMIT` | 400 | 一句在上一句结束前开始（超过 1 帧容差）——**MVP 不支持抢话** |
+| `E_SCENE_DURATION` | 400 | 帧数 > 1800 |
+| `E_SCENE_PIXELS` | 400 | 画布像素 > 2.2e6 |
+| `E_SCENE_QUIET_WINDOW` | 503 + `Retry-After` | 落在静默时段（默认 08:55–09:30 北京时间，`SCENES_QUIET=""` 关闭）。`/scenes/validate` 不受影响 |
+| `E_SCENE_BUSY` | 429 | 队列满（≥5） |
+| `E_SCENE_RESOURCE` | 507 | 空闲显存 < 本场景门槛 / 根盘 < 1500 MB / shm < 1000 MB（提交时和开跑时各查一次） |
+| `E_SCENE_TIMEOUT` | 任务态 error | 单帧（默认 30 s）或整个帧循环（默认 max(300 s, 4 s×帧数)）超时 |
+| `E_SCENE_LAYER_FAILED` | 任务态 error | 页面/模型加载失败、ffmpeg 失败等 |
+| `E_SCENE_ACTOR_SILENT` / `E_SCENE_CREDIT_SKIPPED` | warning | 角色没台词 / 仅开发机：ffmpeg 无 drawtext（`SCENES_ALLOW_NO_DRAWTEXT=1`），生产没有这个开关就直接报错 |
+
+## 5. 实现要点（为什么这么做）
+
+* **同屏渲染**：`render-scene.html` 里每个角色仍是一对真正的 `VrmBody`+`BodyPlayer`（来自线上已有的 `dist-multi`，**不重编译**），所以待机、表情、一次性动作、口型驱动与单人页面逐字节相同；只是把每个 `VrmBody` 的 `renderer` 换成空壳（`render()` 只写骨骼/表情/弹簧骨，不画），再把各自的 `vrm.scene` 搬进**同一个** `THREE.Scene` 的一个 `Group`，Group 带布局位置/缩放/朝向/高亮；每帧只 `renderer.render()` 一次。一个 WebGL 上下文、一份阴影/光照、一个相机（fov 20°，看 2 m 高的一层）。
+* **站位**：`placeActor()`（`player/scene-core.mjs`，节点和浏览器共用，单测）按"脚线落在 `footY`、全身高 = `h`"反解 Group 位置与缩放，并补偿层深带来的透视，所以屏幕上的大小只由 `h·scale·高亮缩放` 决定。
+* **高亮**：`activation(t)` 是每句话的梯形（升 `ease`、保持到句末 `+hold`、降 `ease`），**只依赖 t**（帧可乱序）；亮度通过逐材质 `color/shadeColorFactor/emissive/matcapFactor` 乘系数实现（MToon 的光照因子，不是后期滤镜，所以按角色独立）。
+* **名牌**：选 **DOM/CSS 覆盖层**而不是 Canvas 贴图：`Page.captureScreenshot` 本来就截整页，DOM 文字用 Chromium 自己的字体回退（CJK 不用另做字形图集）、样式（圆角/半透明/配色）一行 CSS；位置由布局表直接算（不跟随骨骼，不抖）；每帧显式写样式（无 CSS transition），确定性。代价：依赖 3090 上 Chromium 能找到 CJK 字体（`fc-match "WenQuanYi Zen Hei Mono"` 已在 `/jobs` 署名里用到，**部署后要看一帧确认**）。
+* **口型分轨**：`buildTracks()` 把每句 WAV 放到该说话人自己的轨道上（统一到最高采样率，线性重采样），再对**每条轨道**调用 `server.mjs` 里原有的 `envelope()`（通过依赖注入拿到，没复制）；每帧页面收到 `{actorId:{mouth,hl,expr?,acts?}}`。
+* **混音**：各轨相加成一条单声道（有峰值 >0.98 时整体缩放），写 16-bit WAV 到 `/dev/shm`，与 `/jobs` 同一条 ffmpeg 命令（`adelay=pre`、`apad`、`-t total`、AAC 128k、libx264 crf20）封装。
+* **超时/清理**：页面加载 180 s、单帧（evaluate 与截图各自）30 s、整个帧循环预算；任何失败都 `browser.close()`、删 `/dev/shm/<id>`、删 `jobs/<id>`（不在根盘留半成品）。只作用于新代码路径，`/jobs` 的帧循环没动。
+* **释放**：任务结束先 `disposeScene()`（`VRMUtils.deepDispose` 每个角色 + `renderer.dispose()` + `forceContextLoss()`），状态里的 `textures:{before,after}` 是 three.js 自己的资源计数（实测 after 全为 0）；随后 `browser.close()`（一任务一 Chromium，与 `/jobs` 相同）。
+
+## 6. curl 示例
+
+```bash
+K=$(cat /workspace/plana-render/.key); B=http://localhost:27662
+# 1) 上传音频（上游先 TTS 好；每句一个 16-bit PCM WAV）
+curl -s -X PUT -H "x-render-key: $K" --data-binary @l1.wav $B/assets/audio/s1-l1.wav
+# 2) 干跑
+curl -s -X POST -H "x-render-key: $K" -H 'content-type: application/json' --data-binary @scene.json $B/scenes/validate | python3 -m json.tool
+# 3) 提交
+ID=$(curl -s -X POST -H "x-render-key: $K" -H 'content-type: application/json' --data-binary @scene.json $B/scenes | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+# 4) 轮询 + 取片
+until curl -s -H "x-render-key: $K" $B/scenes/$ID | grep -Eq '"state":"(done|error)"'; do sleep 3; done
+curl -s -H "x-render-key: $K" $B/scenes/$ID/video.mp4 -o scene.mp4
+```
+
+## 7. 部署到 3090（清单；**未执行**）
+
+**要拷的文件（全部新增，除 `server.mjs`）**
+
+| 文件 | 去向 | 大小 |
+|---|---|---|
+| `service/scenes.mjs`、`service/scene-plan.mjs`、`service/audio-mix.mjs`、`service/vram-estimate.mjs` | `/workspace/plana-render/service/` | ≈ 50 KB |
+| `player/render-scene.html`、`player/scene-core.mjs` | `/workspace/plana-render/player/`（**注意是 player/，静态站根**） | ≈ 20 KB |
+| `service/server.mjs`（补丁：+6 行/−2 行，见 `git diff main -- service/server.mjs`） | 先传成 `server-new.mjs`，`node --check`，备份后 `mv` | 55 KB |
+
+不需要改/拷：`render.html`、`fx.js`、`dist-multi/`、`bg3d-config.mjs`、node_modules、VRM 素材、`.key`。`tools/`、`test/`、`examples/`、`docs/` 是开发用，可不拷。
+
+**步骤**
+
+1. 预检：`/info` → `running:false queued:0`；`df` 余量 ≥ 1500 MB + 一点点；**不在 08:55–09:30（北京时间）**做（重启会掐掉在跑的任务）。
+2. 备份：`cp service/server.mjs service/server.mjs.bak-before-scenes-$(date +%Y%m%dT%H%M%S)`。
+3. 新文件先放（它们只被新 server 引用，放着不影响旧进程）；`server-new.mjs` 用 `/opt/nvm/versions/node/v24.21.0/bin/node --check` 过一遍；再 `mv server-new.mjs server.mjs`。
+4. **需要重启**：`supervisorctl restart arona-render`（约 5 s）。其它服务（strata/llama）不动。
+5. 验收：`supervisorctl status` RUNNING；`/info` 200 且带 `scenes`、旧字段不变；回归一条最短的 `/jobs`（`duration:2`）出片；`POST /scenes/validate` 200；然后**一个 1 人 `solo`、中文名牌、3 秒**的真实 `/scenes` 出片，抽一帧确认 ① 名牌中文不是方块 ② 署名条（drawtext）在 ③ 有声音。再跑 2 人。
+6. 4 人：门槛按模型算（见 §8），先 `GET /info` 看 `scenes.vram`，当前空闲显存不够会 507，不是 bug。
+
+**磁盘增量**：代码 ≈ 0.07 MB + 备份 0.055 MB ≈ **0.13 MB**；每个成片 mp4 ≈ 0.1–0.3 MB/秒（720p）计入 `jobs/`（与 `/jobs` 共用 `KEEP_JOBS=10` 的清理，**重启后旧目录不再被清**——已知老问题）；帧图与混音在 `/dev/shm`（≤ 帧数×~0.1 MB ≈ 最多 ~270 MB，任务结束即删）。根盘余量现状只比门槛 1500 MB 高 ~88 MB，**这点增量够用，但 `jobs/` 的 669 MB 旧产物不清理的话，任何新功能的成片都会把它顶穿——需要 duo 授权清理（我没有动 3090 的 jobs/）**。
+
+**回滚**：`mv service/server.mjs.bak-before-scenes-<ts> service/server.mjs && supervisorctl restart arona-render`；新文件留着无害（也可 `rm`）。`/jobs` 在回滚前后行为相同。
+
+**可调环境变量**（supervisor 里加；都有默认）：`SCENES_QUIET`（`08:55-09:30`，空串关）、`SCENES_MAX_ACTORS`（≤4）、`SCENES_VRAM_FIXED_MIB`（120）、`SCENES_VRAM_MARGIN_MIB`（750）、`SCENE_FRAME_TIMEOUT_MS`（30000）、`SCENE_LOAD_TIMEOUT_MS`（180000）、`SCENE_TOTAL_TIMEOUT_MIN_S`（300）、`SCENE_TOTAL_MS_PER_FRAME`（4000）。关掉 scenes：不提供开关，直接回滚；或 `SCENES_MAX_ACTORS=0`（`/scenes` 全部 400）。
+
+## 8. 显存：没有实测，怎么估
+
+软渲染没有显存数据。估算方法（`tools/vram-estimate.mjs`，`service/vram-estimate.mjs`）：**每个 VRM 的模型相关部分 = 贴图（宽×高×4 B×4/3，含 mip）+ 几何（所有网格 accessor 的存储大小，含 morph target）**，再加一个与模型无关的固定部分（Chromium GPU 进程 + 一个 GL 上下文 + 绘制缓冲/MSAA + 着色器；取 120 MiB，**只是猜测**）。
+
+| 模型 | 贴图 | 几何 | 合计 |
+|---|---|---|---|
+| arona_toon3c.vrm | 362.7 MiB（5 张） | 17.8 | **380** |
+| BlueFatFish.vrm | 120.2（8 张） | 2.9 | **123** |
+| HatsuneMikuNT.vrm | 218.7（11 张） | 19.7 | **238** |
+
+校准：线上单人平面 VRM 实测总增量 +420…456 MiB（11-06 日志）；估算 120+380 = 500 MiB，偏高约 10%，同量级。**不确定度：模型部分 ×0.6…×1.5**（驱动对齐/拷贝/MSAA resolve/着色器缓存；`renderer.info.memory` 只给个数不给字节）。同一个 VRM 文件放两个角色 = 贴图加载两份（没做共享），按两份算。
+
+门槛 = `max(1200, 固定 + Σ各角色模型 + 750)`（750 = `/jobs` 的 1200 门槛相对单人实测 ~456 留的余量；Strata 涨 600 MiB 就渲不上）：
+
+| 场景（本机 3 个 VRM） | 估算峰值 | 门槛 | 当前 3090 空闲 1807 MiB |
+|---|---|---|---|
+| 1 人 Arona | 500 | 1250 | 过 |
+| 2 人 Arona+鱼 | 623 | 1373 | 过 |
+| 3 人 +初音 | 862 | 1612 | 过（余 ~200 MiB，**很紧**） |
+| 4 人 Arona×2+鱼+初音 | 1242 | 1992 | **507 拒绝** |
+| 4 人 鱼+初音+另两个轻量模型 | 视模型 | 视模型 | 可能过 |
+
+所以：**4 人同屏在现在的 3090 空闲显存下，含两个 Arona 级大贴图模型的场景会被门槛挡住**；要么释放显存（回到 llama/Strata 轻量 profile），要么后续做贴图降采样/同文件共享（未做）。`/info.scenes.vram.modelMiB` 会列出线上每个模型的估算值。
+
+## 9. 已知限制
+
+* 没有抢话；没有镜头切换；没有入退场；只有 VRM；没有字幕烧录（`text` 仅记录）。
+* GPU 路径没实测（只用 Mesa llvmpipe 验证了功能）；页面用的 WebGL 能力与 `/jobs` 页面相同，Chromium 参数沿用线上那一套。**每帧耗时的软渲染数字不能当 3090 数据**。
+* 名牌字体依赖 3090 的 Chromium 字体回退（部署后看一帧）；署名 drawtext 本机 ffmpeg 没有该滤镜，本机验证里是跳过的，**命令与 `/jobs` 逐字相同**，上线后必须看一帧署名条。
+* 宽体 chibi 模型在紧凑模板里会更挤；竖屏 4 人（2×2）在 360×640 上很挤，建议 4 人用横屏。
+* mp4 的最后一个不满帧会被 `ffmpeg -t` 截掉（和 `/jobs` 一样）：成片帧数是计划帧数或少 1。
+* 每个角色各自加载自己的贴图（同文件重复也是），显存按份数线性涨。
+* `E_SCENE_ACTOR_COUNT` 上限 4 是显存现实，不是协议上限；协议字段已为 6 人留空间（模板表可加）。
