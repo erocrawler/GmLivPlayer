@@ -501,7 +501,7 @@ async function pump(){
   running=false;
 }
 // ---- /scenes (arona-scene/1) ----
-const scenes=createScenes({ASSETS,PLAYER,JOBS,SHM,INTERNAL,jobs,queue,pump,json,log,readWav,envelope,freeVramMiB,freeDiskMB,freeShmMB,chromium,FONT,vrmModels,vrmCaps,vrmCredit:n=>VRM_CREDIT[n]||null,safeName,MIN_VRAM_MIB,MIN_DISK_MB,MIN_SHM_MB,MAX_PIXELS,MAX_FRAMES});
+const scenes=createScenes({ASSETS,PLAYER,JOBS,SHM,INTERNAL,jobs,queue,pump,json,log,readWav,envelope,freeVramMiB,freeDiskMB,freeShmMB,chromium,FONT,vrmModels,vrmCaps,roomCaps:bg3dCaps,hasAnimation:n=>vrmaDuration(`${ASSETS}/anim/${n}`)!==null,vrmCredit:n=>VRM_CREDIT[n]||null,safeName,MIN_VRAM_MIB,MIN_DISK_MB,MIN_SHM_MB,MAX_PIXELS,MAX_FRAMES});
 // ---- public API ----
 const pub=j=>({id:j.id,state:j.state,character:j.params?.character,bg3d:j.params?.bg3d?.file,live2d:j.params?.live2d,filter:j.params?.filter||undefined,fxInfo:j.fxInfo,room:j.room?{stand:j.room.stand,facingY:j.room.facingY,floorY:j.room.floorY,unitsPerMeter:j.room.unitsPerMeter}:undefined,credit:j.params?.credit||undefined,progress:j.progress??0,frames:j.frames,videoSec:j.videoSec,renderSec:j.renderSec,renderer:j.renderer,bytes:j.bytes,error:j.error});
 http.createServer(async(req,res)=>{

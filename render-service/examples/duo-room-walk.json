@@ -1,0 +1,109 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": {
+    "width": 640,
+    "height": 360,
+    "fps": 12
+  },
+  "pre": 0.25,
+  "post": 0.25,
+  "background": {
+    "bg3d": "arona_room.glb"
+  },
+  "camera": {
+    "view": "wide"
+  },
+  "nameplate": {
+    "enabled": true,
+    "pos": "above"
+  },
+  "highlight": {
+    "enabled": false
+  },
+  "actors": [
+    {
+      "id": "arona",
+      "name": "阿罗娜",
+      "vrm": "arona_toon3c.vrm",
+      "idle": false,
+      "move": [
+        {
+          "t": 0,
+          "x": -0.7,
+          "yaw": 60
+        },
+        {
+          "t": 1.75,
+          "x": 0.56,
+          "yaw": 0
+        }
+      ],
+      "animations": [
+        {
+          "t": 0,
+          "file": "walk.vrma",
+          "loop": 1.55
+        },
+        {
+          "t": 0.6,
+          "file": "st_action_greeting1.vrma",
+          "layer": "upper"
+        }
+      ]
+    },
+    {
+      "id": "miku",
+      "name": "初音",
+      "vrm": "HatsuneMikuNT.vrm",
+      "idle": false,
+      "actions": [
+        {
+          "t": 0.5,
+          "name": "nod"
+        }
+      ],
+      "move": [
+        {
+          "t": 0,
+          "x": 0.33,
+          "yaw": 0
+        },
+        {
+          "t": 1.75,
+          "x": 0.33,
+          "z": 0,
+          "yaw": -150
+        },
+        {
+          "t": 3.25,
+          "x": -0.15,
+          "z": -0.97,
+          "yaw": 0
+        }
+      ],
+      "animations": [
+        {
+          "t": 1.75,
+          "file": "walk.vrma",
+          "loop": 1.4
+        }
+      ]
+    }
+  ],
+  "timeline": [
+    {
+      "speaker": "arona",
+      "audio": "t_a1.wav"
+    },
+    {
+      "speaker": "miku",
+      "audio": "t_b1.wav",
+      "start": 1.75
+    },
+    {
+      "speaker": "miku",
+      "duration": 0.1,
+      "start": 3.4
+    }
+  ]
+}

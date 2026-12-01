@@ -3,6 +3,8 @@
 import { SCENE_SCHEMA, FACES, LAYOUTS, layoutNames, orientationOf, resolveLayout, layoutProblems, activation, quantize, frameTime, frameCount,
   HIGHLIGHT_DEFAULTS, NAMEPLATE_DEFAULTS } from './scene-core.mjs';
 
+import { roomView, VIEW_DEFAULTS } from './bg3d-config.mjs';
+
 export const SCENE_LIMITS = { maxActors: 4, maxLines: 60, maxFrames: 1800, maxPixels: 2.2e6, defaultGap: 0.3, resetAfter: 0.25 };
 export const CANVAS_PRESETS = { landscape: { width: 1280, height: 720 }, portrait: { width: 720, height: 1280 } };
 export const DEFAULT_TEMPLATE = { 1: 'solo', 2: 'duo-lr', 3: 'trio', 4: 'quad' };
@@ -17,7 +19,7 @@ const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
 const ID_RE = /^[a-z][a-z0-9_]{0,19}$/, HEX_RE = /^#[0-9a-fA-F]{6}$/, EXPR_RE = /^[A-Za-z0-9_]{1,40}$/;
 
 /** Check a request body against arona-scene/1. ctx: {vrmCaps(name)->{expressions,actions}|null, hasBg(name), audioInfo(name)->{dur,rate}|null (throws Error on a bad WAV),
- *  safeName(n), limits?}. Returns {scene, warnings}; throws SceneValidationError with every error found (the first one is the headline). */
+ *  safeName(n), roomCaps(n), hasAnimation(n), limits?}. Returns {scene, warnings}; throws SceneValidationError with every error found (the first one is the headline). */
 export function validateScene(body, ctx) {
   const L = { ...SCENE_LIMITS, ...(ctx.limits || {}) }, errors = [], warnings = [];
   const err = (code, path, message) => errors.push({ code, path, message });
@@ -45,15 +47,41 @@ export function validateScene(body, ctx) {
     } }
   const pre = num(body.pre, 0.6, 0, 10, 'pre'), post = num(body.post, 1, 0, 10, 'post'), gain = num(body.gain, 0.65, 0, 1, 'gain');
 
-  // ---- background (flat colour or an uploaded image; a 3D room is /jobs-only) ----
+  // ---- background: one flat backdrop or one shared 3D room ----
   let background = { color: '#20222b' };
   if (body.background !== undefined) {
     const b = body.background;
-    if (!isObj(b) || !keysOk(b, ['color', 'image'], 'background')) { if (!isObj(b)) err('E_SCENE_SCHEMA', 'background', 'background must be {color} or {image}'); }
-    else if (b.color !== undefined && b.image !== undefined) err('E_SCENE_SCHEMA', 'background', 'give color or image, not both');
+    if (!isObj(b) || !keysOk(b, ['color', 'image', 'bg3d'], 'background')) { if (!isObj(b)) err('E_SCENE_SCHEMA', 'background', 'background must be {color}, {image}, or {bg3d}'); }
+    else if (['color', 'image', 'bg3d'].filter(k => b[k] !== undefined).length > 1) err('E_SCENE_SCHEMA', 'background', 'give only one of color, image or bg3d');
     else if (b.color !== undefined) { if (typeof b.color !== 'string' || !HEX_RE.test(b.color)) err('E_SCENE_SCHEMA', 'background.color', 'color must be #rrggbb'); else background = { color: b.color }; }
     else if (b.image !== undefined) { if (typeof b.image !== 'string' || !ctx.safeName(b.image) || !ctx.hasBg(b.image)) err('E_SCENE_SCHEMA', 'background.image', 'unknown bg asset (see /info assets.bg)'); else background = { image: b.image }; }
+    else if (b.bg3d !== undefined) {
+      try {
+        const caps = typeof b.bg3d === 'string' && ctx.safeName(b.bg3d) && /\.glb$/i.test(b.bg3d) && ctx.roomCaps?.(b.bg3d);
+        if (!caps?.glb?.camera) throw new Error('unknown bg3d GLB with a perspective camera (see /info bg3d)');
+        if (caps.error) throw new Error(caps.error);
+        background = { bg3d: b.bg3d, config: caps.config || {}, lights: caps.glb.lights };
+      } catch (e) { err('E_SCENE_ROOM', 'background.bg3d', e.message); }
+    }
   }
+
+  // Match the /jobs cue shapes, but reject unknown keys and overly long arrays instead of dropping them.
+  const cues = (value, path, allowed, read, code = 'E_SCENE_SCHEMA') => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || value.length > 200) { err(code, path, 'must be an array of at most 200 cues'); return []; }
+    return value.flatMap((c, i) => {
+      const p = `${path}[${i}]`;
+      if (!isObj(c)) { err(code, p, 'cue must be an object'); return []; }
+      keysOk(c, ['t', ...allowed], p);
+      return [{ t: num(c.t, 0, -10, 120, `${p}.t`), ...read(c, p) }];
+    }).sort((a, b) => a.t - b.t);
+  };
+
+  const animationFiles = new Map();
+  const hasAnimation = file => {
+    if (!animationFiles.has(file)) animationFiles.set(file, ctx.hasAnimation?.(file));
+    return animationFiles.get(file);
+  };
 
   // ---- actors ----
   const actors = [], seen = new Set();
@@ -61,7 +89,7 @@ export function validateScene(body, ctx) {
   else body.actors.forEach((a, i) => {
     const p = `actors[${i}]`;
     if (!isObj(a)) { err('E_SCENE_SCHEMA', p, 'actor must be an object'); return; }
-    keysOk(a, ['id', 'name', 'vrm', 'backend', 'slot', 'pos', 'face', 'scale', 'idle', 'expr'], p);
+    keysOk(a, ['id', 'name', 'vrm', 'backend', 'slot', 'pos', 'face', 'scale', 'idle', 'expr', 'move', 'animations', 'actions'], p);
     if (typeof a.id !== 'string' || !ID_RE.test(a.id)) err('E_SCENE_ACTOR_DUP', `${p}.id`, `actor id must match ${ID_RE}`);
     else if (seen.has(a.id)) err('E_SCENE_ACTOR_DUP', `${p}.id`, `duplicate actor id "${a.id}"`);
     else seen.add(a.id);
@@ -76,7 +104,29 @@ export function validateScene(body, ctx) {
     const scale = a.scale === undefined ? undefined : num(a.scale, 1, 0.3, 2, `${p}.scale`);
     if (a.idle !== undefined && typeof a.idle !== 'boolean') err('E_SCENE_SCHEMA', `${p}.idle`, 'idle must be true or false');
     const expr = checkExpr(a.expr, caps, `${p}.expr`, err);
-    actors.push({ id: a.id, name: a.name ?? a.id, vrm: a.vrm, slot: a.slot, pos: a.pos, face: a.face, scale, idle: a.idle !== false, expr, caps });
+    const move = cues(a.move, `${p}.move`, ['x', 'y', 'z', 'yaw', 'ease', 'at'], (c, cp) => {
+      const anchors = background.config?.anchors;
+      const anchor = typeof c.at === 'string' && anchors && Object.hasOwn(anchors, c.at) ? anchors[c.at] : null;
+      if (c.at !== undefined && !anchor) err('E_SCENE_ROOM', `${cp}.at`, 'unknown room anchor (see /info bg3d)');
+      if (c.ease !== undefined && !['linear', 'in', 'out', 'inout'].includes(c.ease)) err('E_SCENE_SCHEMA', `${cp}.ease`, 'ease must be linear, in, out or inout');
+      return { x: num(c.x, 0, -50, 50, `${cp}.x`), y: num(c.y, anchor?.y ?? 0, -1, 3, `${cp}.y`), z: num(c.z, 0, -50, 50, `${cp}.z`),
+        yaw: c.yaw === 'auto' ? null : c.yaw === undefined ? anchor?.yaw ?? null : num(c.yaw, 0, -360, 360, `${cp}.yaw`),
+        ease: c.ease, ...(anchor && { anchor: { x: anchor.x, z: anchor.z } }) };
+    });
+    if (move.some((m, i) => i > 0 && m.t === move[i - 1].t)) err('E_SCENE_TIME_ORDER', `${p}.move`, 'move key times must be unique');
+    const animations = cues(a.animations, `${p}.animations`, ['file', 'loop', 'layer'], (c, cp) => {
+      if (typeof c.file !== 'string' || !ctx.safeName(c.file) || !/\.vrma$/i.test(c.file) || !hasAnimation(c.file))
+        err('E_SCENE_MOTION_UNKNOWN', `${cp}.file`, 'unknown VRMA asset (see /info animations)');
+      if (c.layer !== undefined && c.layer !== 'upper') err('E_SCENE_SCHEMA', `${cp}.layer`, 'layer must be upper or omitted');
+      const loop = c.loop === undefined || typeof c.loop === 'boolean' ? c.loop : num(c.loop, 1, 0.01, 1000, `${cp}.loop`);
+      return { file: c.file, loop, layer: c.layer };
+    });
+    const actions = cues(a.actions, `${p}.actions`, ['name'], (c, cp) => {
+      if (typeof c.name !== 'string' || (caps && !caps.actions.includes(c.name)))
+        err('E_SCENE_MOTION_UNKNOWN', `${cp}.name`, 'unknown built-in action (see /info vrmModels)');
+      return { name: c.name };
+    });
+    actors.push({ id: a.id, name: a.name ?? a.id, vrm: a.vrm, slot: a.slot, pos: a.pos, face: a.face, scale, idle: a.idle !== false, expr, caps, move, animations, actions });
   });
   const byId = new Map(actors.map((a) => [a.id, a]));
 
@@ -123,7 +173,19 @@ export function validateScene(body, ctx) {
       nameplate.fontSize = num(n.fontSize, nameplate.fontSize, 0.01, 0.1, 'nameplate.fontSize');
       nameplate.opacity = num(n.opacity, nameplate.opacity, 0, 1, 'nameplate.opacity'); nameplate.activeOpacity = num(n.activeOpacity, nameplate.activeOpacity, 0, 1, 'nameplate.activeOpacity'); }
   }
-  if (body.camera !== undefined) { if (!isObj(body.camera) || !keysOk(body.camera, ['mode'], 'camera')) { if (!isObj(body.camera)) err('E_SCENE_SCHEMA', 'camera', 'camera must be {mode:"fixed"}'); } else if (body.camera.mode !== undefined && body.camera.mode !== 'fixed') err('E_SCENE_SCHEMA', 'camera.mode', 'only camera.mode "fixed" exists in arona-scene/1 MVP (cuts / speaker close-ups are not implemented)'); }
+  let view = VIEW_DEFAULTS;
+  if (body.camera !== undefined) {
+    const c = body.camera;
+    if (!isObj(c)) err('E_SCENE_SCHEMA', 'camera', 'camera must be an object');
+    else {
+      keysOk(c, ['mode', 'view'], 'camera');
+      if (c.mode !== undefined && c.mode !== 'fixed') err('E_SCENE_SCHEMA', 'camera.mode', 'only camera.mode "fixed" is supported');
+      if (c.view !== undefined) {
+        if (!background.bg3d || typeof c.view !== 'string') err('E_SCENE_ROOM', 'camera.view', 'view must name a preset of the bg3d room');
+        else { try { view = roomView(c.view, background.config.views, background.bg3d); } catch (e) { err('E_SCENE_ROOM', 'camera.view', e.message); } }
+      }
+    }
+  }
 
   // ---- timeline ----
   const lines = [];
@@ -162,7 +224,7 @@ export function validateScene(body, ctx) {
   let place;
   try { place = resolveLayout(tpl || 'custom', orientation, actors, overrides); }
   catch (e) { err(e.code || 'E_SCENE_LAYOUT_SLOTS', e.path || 'layout', e.message); bail(); }
-  for (const pr of layoutProblems(place, canvas.width / canvas.height)) err('E_SCENE_LAYOUT_BOUNDS', 'layout', `${pr.id}: ${pr.why}`);
+  for (const pr of (background.bg3d ? [] : layoutProblems(place, canvas.width / canvas.height))) err('E_SCENE_LAYOUT_BOUNDS', 'layout', `${pr.id}: ${pr.why}`);
 
   // ---- time resolution (MVP: one voice at a time) ----
   const tol = 1 / canvas.fps + 1e-6;
@@ -182,12 +244,12 @@ export function validateScene(body, ctx) {
   bail();
 
   const speakersWithLines = new Set(lines.map((l) => l.speaker));
-  for (const a of actors) if (!speakersWithLines.has(a.id)) warn('E_SCENE_ACTOR_SILENT', `actors.${a.id}`, `actor "${a.id}" has no lines (it will only idle)`);
+  for (const a of actors) if (!speakersWithLines.has(a.id)) warn('E_SCENE_ACTOR_SILENT', `actors.${a.id}`, `actor "${a.id}" has no lines (no speech track)`);
   const scene = {
     schema: SCENE_SCHEMA, canvas: { ...canvas, orientation }, pre, post, gain, background, layout: { template: tpl, orientation },
-    actors: actors.map((a) => ({ id: a.id, name: a.name, vrm: a.vrm, idle: a.idle, expr: a.expr, place: place[a.id] })),
+    actors: actors.map((a) => ({ id: a.id, name: a.name, vrm: a.vrm, idle: a.idle, expr: a.expr, place: place[a.id], ...(a.move.length && { move: a.move }), ...(a.animations.length && { animations: a.animations }), ...(a.actions.length && { actions: a.actions }) })),
     timeline: lines.map((l) => ({ id: l.id, speaker: l.speaker, audio: l.audio, text: l.text, start: l.start, end: l.end, dur: l.dur, rate: l.rate, expr: l.expr, action: l.action })),
-    highlight, nameplate, speechDur, frames, videoSec: +videoSec.toFixed(3),
+    highlight, nameplate, ...(background.bg3d && { view }), speechDur, frames, videoSec: +videoSec.toFixed(3),
   };
   return { scene, warnings };
 }
@@ -207,7 +269,7 @@ function checkExpr(e, caps, path, err) {
 /** Per-frame plan. envelopes: {actorId: (t)=>0..1} (each from that speaker's own track). Stateless: frame(i) depends on i only. */
 export function buildFramePlan(scene, envelopes) {
   const { fps, } = scene.canvas, pre = scene.pre, R = SCENE_LIMITS.resetAfter;
-  const per = new Map(scene.actors.map((a) => [a.id, { a, lines: scene.timeline.filter((l) => l.speaker === a.id), events: [] }]));
+  const per = new Map(scene.actors.map((a) => [a.id, { a, lines: scene.timeline.filter((l) => l.speaker === a.id), events: [], actions: [] }]));
   for (const st of per.values()) {
     const { a, lines, events } = st;
     events.push({ t: -Infinity, map: { ...a.expr } });                       // the actor's default face
@@ -217,6 +279,7 @@ export function buildFramePlan(scene, envelopes) {
       if (l.end + R < next) events.push({ t: l.end + R, map: { ...a.expr } }); // back to the default face shortly after the line (unless the next line starts first)
     });
     events.sort((x, y) => x.t - y.t);
+    st.actions = [...(a.actions || []), ...lines.filter(l => l.action).map(l => ({ t: l.start, name: l.action }))].sort((x, y) => x.t - y.t);
   }
   const idxAt = (st, t) => { let k = 0; for (let j = 0; j < st.events.length; j++) if (st.events[j].t <= t + 1e-9) k = j; else break; return k; };
   const frame = (i) => {
@@ -228,7 +291,7 @@ export function buildFramePlan(scene, envelopes) {
       const f = { mouth: Math.max(0, Math.min(1, (envelopes[id] ? envelopes[id](t) : 0) * scene.gain)), hl: a };
       const k = idxAt(st, t);
       if (i === 0 || k !== idxAt(st, tp)) f.expr = st.events[k].map;
-      const acts = st.lines.filter((l) => l.action && l.start <= t + 1e-9 && l.start > tp + 1e-9).map((l) => l.action);
+      const acts = st.actions.filter(a => a.t <= t + 1e-9 && a.t > tp + 1e-9).map(a => a.name);
       if (acts.length) f.acts = acts;
       out[id] = f;
     }
