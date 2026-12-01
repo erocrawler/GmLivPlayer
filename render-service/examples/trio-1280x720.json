@@ -1,0 +1,22 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": { "orientation": "landscape", "fps": 24 },
+  "pre": 0.6, "post": 1.0,
+  "background": { "color": "#3a4a66" },
+  "layout": { "template": "trio", "overrides": { "fish": { "scale": 0.95 } } },
+  "actors": [
+    { "id": "arona", "name": "阿罗娜", "vrm": "arona_toon3c.vrm", "expr": { "happy": 0.25 } },
+    { "id": "fish",  "name": "大肥鱼", "vrm": "BlueFatFish.vrm" },
+    { "id": "miku",  "name": "初音",   "vrm": "HatsuneMikuNT.vrm", "slot": 3 }
+  ],
+  "timeline": [
+    { "speaker": "arona", "audio": "t_a1.wav", "text": "老师们好，今天有两位客人来做客哦。", "expr": { "happy": 1 }, "action": "nod" },
+    { "speaker": "fish",  "audio": "t_b1.wav", "text": "嘿嘿，大家好。", "gap": 0.4, "action": "tilt" },
+    { "speaker": "miku",  "audio": "t_c1.wav", "text": "我也来啦！", "gap": 0.3 },
+    { "speaker": "arona", "audio": "t_a2.wav", "text": "那我们开始吧。", "gap": 0.6, "expr": { "happy": 1 } }
+  ],
+  "highlight": { "enabled": true, "dim": 0.78, "scaleSpeaker": 1.03, "scaleOthers": 0.98, "back": 0.15, "ease": 0.25, "hold": 0.35 },
+  "nameplate": { "enabled": true, "pos": "auto" },
+  "camera": { "mode": "fixed" },
+  "gain": 0.65
+}
