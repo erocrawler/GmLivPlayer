@@ -4,6 +4,7 @@ import { SCENE_SCHEMA, FACES, LAYOUTS, layoutNames, orientationOf, resolveLayout
   HIGHLIGHT_DEFAULTS, NAMEPLATE_DEFAULTS } from './scene-core.mjs';
 
 import { roomView, VIEW_DEFAULTS } from './bg3d-config.mjs';
+import { parseFilter } from './fx-config.mjs';
 import { CAMERA_VIEW_KEYS, CAMERA_VIEW_RANGES, CAMERA_DEFAULTS, CAMERA_EASES, CAMERA_LIMITS, SPEAKER_DEFAULTS, SPEAKER_RANGES, SPEAKER_KEYS, makeState, speakerKeys, isDynamic } from './scene-camera.mjs';
 import { LOOKAT_DEFAULTS, LOOKAT_RANGES, LOOKAT_KEYS, LOOKAT_RESERVED, lineTarget, buildLookSegments, lookFrame } from './scene-look.mjs';
 
@@ -30,7 +31,7 @@ export function validateScene(body, ctx) {
   if (!isObj(body)) { err('E_SCENE_SCHEMA', '', 'body must be a JSON object'); bail(); }
   const keysOk = (o, allowed, path) => { let ok = true; for (const k of Object.keys(o)) if (!allowed.includes(k)) { ok = false; err('E_SCENE_SCHEMA', path ? `${path}.${k}` : k, `unknown key "${k}"${path ? ` in ${path}` : ''} (have: ${allowed.join(', ')})`); } return ok; };
   const num = (v, d, lo, hi, path, code = 'E_SCENE_SCHEMA') => { const x = v === undefined ? d : v; if (typeof x !== 'number' || !Number.isFinite(x) || x < lo || x > hi) { err(code, path, `${path} must be a number in [${lo}, ${hi}]`); return d; } return x; };
-  keysOk(body, ['schema', 'canvas', 'pre', 'post', 'layout', 'background', 'actors', 'timeline', 'highlight', 'nameplate', 'camera', 'gain', 'lookAt'], '');
+  keysOk(body, ['schema', 'canvas', 'pre', 'post', 'layout', 'background', 'actors', 'timeline', 'highlight', 'nameplate', 'camera', 'gain', 'lookAt', 'filter'], '');
   if (body.schema !== SCENE_SCHEMA) err('E_SCENE_SCHEMA', 'schema', `schema must be "${SCENE_SCHEMA}"`);
 
   // ---- canvas ----
@@ -49,6 +50,13 @@ export function validateScene(body, ctx) {
       if (!Number.isInteger(canvas.fps)) { err('E_SCENE_SCHEMA', 'canvas.fps', 'canvas.fps must be a whole number in [1, 30] (e.g. 12 or 24)'); canvas.fps = 24; }
     } }
   const pre = num(body.pre, 0.6, 0, 10, 'pre'), post = num(body.post, 1, 0, 10, 'post'), gain = num(body.gain, 0.65, 0, 1, 'gain');
+
+  // ---- filter: the post-processing of /jobs (fx.js), same names / keys / strengths (fx-config.mjs); absent = none (the old pipeline) ----
+  let filter = null;
+  if (body.filter !== undefined) {
+    const strict = (v, d, lo, hi, name) => { const x = v === undefined ? d : v; if (typeof x !== 'number' || !Number.isFinite(x) || x < lo || x > hi) throw Object.assign(new Error(`${name} must be a number in [${lo}, ${hi}]`), { path: name }); return x; };
+    try { filter = parseFilter(body.filter, strict); } catch (e) { err('E_SCENE_FILTER', e.path || 'filter', e.message); }
+  }
 
   // ---- background: one flat backdrop or one shared 3D room ----
   let background = { color: '#20222b' };
@@ -382,7 +390,7 @@ export function validateScene(body, ctx) {
     schema: SCENE_SCHEMA, canvas: { ...canvas, orientation }, pre, post, gain, background, layout: { template: tpl, orientation },
     actors: actors.map((a) => ({ id: a.id, name: a.name, vrm: a.vrm, idle: a.idle, expr: a.expr, place: place[a.id], ...(lookOf.has(a.id) && { look: lookOf.get(a.id) }), ...(a.move.length && { move: a.move }), ...(a.animations.length && { animations: a.animations }), ...(a.actions.length && { actions: a.actions }) })),
     timeline: lines.map((l) => ({ id: l.id, speaker: l.speaker, audio: l.audio, text: l.text, start: l.start, end: l.end, dur: l.dur, rate: l.rate, expr: l.expr, action: l.action, ...(l.to && { to: l.to }) })),
-    highlight, nameplate, ...(background.bg3d && { view }), ...(camera && isDynamic(camera) && { camera: { mode: cameraMode, base: camera.base, keys: camera.keys } }), speechDur, frames, videoSec: +videoSec.toFixed(3),
+    highlight, nameplate, ...(background.bg3d && { view }), ...(filter && { filter }), ...(camera && isDynamic(camera) && { camera: { mode: cameraMode, base: camera.base, keys: camera.keys } }), speechDur, frames, videoSec: +videoSec.toFixed(3),
   };
   return { scene, warnings };
 }

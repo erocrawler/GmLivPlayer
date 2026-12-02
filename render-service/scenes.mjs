@@ -5,6 +5,7 @@ import fs from 'node:fs'; import crypto from 'node:crypto'; import { execFile } 
 import { validateScene, buildFramePlan, estimate, SceneValidationError, httpStatusFor, SCENE_LIMITS, CANVAS_PRESETS } from './scene-plan.mjs';
 import { wavInfo, buildTracks, writeWav } from './audio-mix.mjs';
 import { layoutNames, LAYOUTS, SCENE_SCHEMA } from './scene-core.mjs';
+import { FILTERS, FILTER_KEYS, FILTER_STRENGTH } from './fx-config.mjs';
 import { cameraSummary, CAMERA_VIEW_RANGES, CAMERA_EASES, CAMERA_LIMITS, SPEAKER_DEFAULTS, SPEAKER_RANGES } from './scene-camera.mjs';
 import { LOOKAT_DEFAULTS, LOOKAT_RANGES, LOOKAT_RESERVED, buildLookSegments, lineTargets } from './scene-look.mjs';
 import { estimateCached, sceneVramMiB } from './vram-estimate.mjs';
@@ -64,7 +65,8 @@ export function createScenes(d) {
       camera: { modes: ['fixed', 'speaker'], roomOnly: 'every camera view / move needs background.bg3d; a flat layout has one fixed camera', view: 'a room view name (<room>.bg.json views) or {x,y,zoom,pitch,yaw,lens}',
         ranges: Object.fromEntries(Object.entries(CAMERA_VIEW_RANGES).map(([k, [lo, hi]]) => [k, { min: lo, max: hi }])), viewTimeline: { maxKeys: CAMERA_LIMITS.maxKeys, keys: ['t', 'view', 'lens', 'focus', 'follow', 'dur', 'ease'], default: 'dur 0 = a cut (as /jobs viewTimeline)', maxDurSec: CAMERA_LIMITS.maxDur, eases: CAMERA_EASES, defaultEase: 'inout' },
         focus: 'actor id: frame that actor the way the room views frame the stand point', follow: 'actor id or {actor, amount 0..1}: the camera goes along with the actor\'s move (as /jobs follow); the actor needs a move',
-        speaker: { defaults: SPEAKER_DEFAULTS, ranges: Object.fromEntries(Object.entries(SPEAKER_RANGES).map(([k, [lo, hi]]) => [k, { min: lo, max: hi }])), keys: ['shot', 'lens', 'dur', 'ease', 'lead', 'minShot', 'outro'], outro: ['hold', 'wide'] } }, backgrounds: ['color', 'image', 'bg3d'], actorCues: ['move', 'actions', 'animations', 'lookAt'],
+        speaker: { defaults: SPEAKER_DEFAULTS, ranges: Object.fromEntries(Object.entries(SPEAKER_RANGES).map(([k, [lo, hi]]) => [k, { min: lo, max: hi }])), keys: ['shot', 'lens', 'dur', 'ease', 'lead', 'minShot', 'outro'], outro: ['hold', 'wide'] } }, backgrounds: ['color', 'image', 'bg3d'],
+      filter: { presets: FILTERS, keys: FILTER_KEYS, strength: { min: FILTER_STRENGTH[0], max: FILTER_STRENGTH[1], default: 1, doc: 'each strength is a multiplier of the preset: 1 = preset, 0 = that effect off; the same fx.js and the same names as /jobs filter' }, applies: ['flat backgrounds (CSS blur/grade of the backdrop + bloom/outline on the figures)', 'bg3d rooms (HDR grade, depth of field, sky)'], nameplates: 'drawn over the picture, not filtered' }, actorCues: ['move', 'actions', 'animations', 'lookAt'],
       lookAt: { default: 'off (no lookAt block = the figures keep their own forward)', modes: ['auto', 'off', '<actor id>'], to: 'timeline[].to = an actor id or "camera"', reserved: LOOKAT_RESERVED, defaults: LOOKAT_DEFAULTS,
         ranges: Object.fromEntries(Object.entries(LOOKAT_RANGES).map(([k, [d, lo, hi]]) => [k, { default: d, min: lo, max: hi }])) }, quiet: quiet ? [quiet.text + ' CST'] : [],
       vram: { minMiB: MIN_VRAM_MIB, fixedMiB: FIXED, marginMiB: MARGIN, formula: 'gate = max(minMiB, fixedMiB + sum(model MiB of every actor, a repeated file counts again) + optional shared room MiB + marginMiB); model MiB from the VRM file (estimate, x0.6..x1.5)',
@@ -73,7 +75,7 @@ export function createScenes(d) {
   }
 
   const pub = (j) => ({ id: j.id, kind: 'scene', state: j.state, progress: j.progress ?? 0, frames: j.frames, videoSec: j.videoSec, renderSec: j.renderSec, renderer: j.renderer, bytes: j.bytes,
-    bg3d: j.scene?.background.bg3d, room: j.init?.room, actors: j.scene?.actors.map((a) => ({ id: a.id, vrm: a.vrm })), credit: j.credit || undefined, warnings: j.warnings?.length ? j.warnings : undefined, error: j.error, code: j.errorCode, textures: j.disposeInfo });
+    bg3d: j.scene?.background.bg3d, room: j.init?.room, filter: j.scene?.filter || undefined, fxInfo: j.fxInfo, actors: j.scene?.actors.map((a) => ({ id: a.id, vrm: a.vrm })), credit: j.credit || undefined, warnings: j.warnings?.length ? j.warnings : undefined, error: j.error, code: j.errorCode, textures: j.disposeInfo });
   // what /scenes/validate shows for lookAt: each line's resolved target and each actor's gaze changes (t in scene seconds; null = facing its own forward)
   const lookView = (scene) => {
     const segs = buildLookSegments(scene), to = lineTargets(scene);
@@ -85,6 +87,7 @@ export function createScenes(d) {
     return { ...estimate(scene, { modelMiB, fixedMiB: FIXED + room }), ...(scene.background.bg3d && { bg3d: scene.background.bg3d, roomMiB: room }), vramGateMiB: gate,
       canvas: scene.canvas, layout: scene.layout, actors: scene.actors.map((a) => ({ id: a.id, vrm: a.vrm, place: a.place })),
       timeline: scene.timeline.map((l) => ({ id: l.id, speaker: l.speaker, start: +l.start.toFixed(3), end: +l.end.toFixed(3), ...(l.to && { to: l.to }) })), speechSec: +scene.speechDur.toFixed(3),
+      ...(scene.filter && { filter: scene.filter }),
       ...(scene.camera && { camera: cameraSummary(scene.camera, scene.camera.mode) }),
       ...(scene.actors.some((a) => a.look) && { lookAt: lookView(scene) }) };
   };
@@ -178,7 +181,7 @@ export function createScenes(d) {
       const { bg3d, config } = sc.background;
       const spec = { firstT: plan.frame(0).t, debugMotion: !!env.SCENES_FRAMELOG,
         actors: sc.actors.map((a) => ({ id: a.id, name: a.name, url: `/assets/vrm/${a.vrm}`, idle: a.idle, place: a.place, move: a.move, animations: a.animations, look: a.look || null })),
-        highlight: sc.highlight, nameplate: sc.nameplate,
+        highlight: sc.highlight, nameplate: sc.nameplate, pre: sc.pre, ...(sc.filter && { filter: sc.filter }),
         ...(bg3d && { room: { url: `/assets/bg3d/${bg3d}`, config, view: sc.view } }), ...(sc.camera && { camera: { base: sc.camera.base, keys: sc.camera.keys } }) };
       const init = await guard.race(withTimeout(page.evaluate((s) => window.initScene(s), spec), loadTimeoutMs, 'loading the scene')); guard.ready();
       job.renderer = await page.evaluate(() => window.renderer()); job.init = init;
@@ -194,6 +197,7 @@ export function createScenes(d) {
       }
       job.renderSec = +((Date.now() - t0) / 1000).toFixed(1);
       if (logFrames) fs.writeFileSync(`${dir}/frames.jsonl`, logFrames.map((x) => JSON.stringify(x)).join('\n') + '\n');
+      if (sc.filter) job.fxInfo = await page.evaluate(() => window.fxInfo || null).catch(() => null);
       job.disposeInfo = await withTimeout(page.evaluate(() => window.disposeScene()), 20000, 'disposing the scene').catch((e) => ({ error: String(e.message || e) }));
       // 4. one soundtrack, credit burnt in as /jobs does
       const credits = [...new Set([...sc.actors.map((a) => vrmCredit(a.vrm)), config?.credit].filter(Boolean))]; job.credit = credits.join(' | ') || undefined;
