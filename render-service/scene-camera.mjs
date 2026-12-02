@@ -14,6 +14,38 @@
 export const CAMERA_VIEW_KEYS = ['x', 'y', 'zoom', 'pitch', 'yaw', 'lens'];
 export const CAMERA_VIEW_RANGES = { x: [-2, 2], y: [-2, 2], zoom: [0.2, 5], pitch: [-60, 60], yaw: [-180, 180], lens: [1, 4] };   // = bg3d-config VIEW_RANGES without gaze (no actor tracks the lens here: use lookAt)
 export const CAMERA_DEFAULTS = { x: 0, y: 0, zoom: 1, pitch: 0, yaw: 0, lens: 1 };
+export const FOCUS_HEIGHT_RANGE = [-2, 2];
+const clamp = (x, [lo, hi]) => Math.max(lo, Math.min(hi, x));
+const neutral = (x, at) => (Math.abs(x - at) < 1e-6 ? at : x);   // metres the camera may be lowered/raised to frame a shorter/taller figure
+
+/** Vertical focus framing. Every actor reports its standing head height in metres above its own feet
+ *  (render-scene.html measures it from the head bone after placement). The tallest actor present is the
+ *  reference the room's close-ups were authored against, so a shorter figure gets the camera lowered by
+ *  exactly the difference and keeps the face where the authored shot puts it. A solo actor is its own
+ *  reference (offset 0): a scene with one figure renders as before.
+ *  mode: 'auto' (default) | 'off' (legacy fixed height) | number (metres, overrides auto). */
+export function focusOffsets(heads = {}, mode = 'auto') {
+  const ids = Object.keys(heads);
+  const out = {};
+  if (mode === 'off') { for (const id of ids) out[id] = 0; return out; }
+  if (typeof mode === 'number' && Number.isFinite(mode)) { const v = clamp(mode, FOCUS_HEIGHT_RANGE); for (const id of ids) out[id] = v; return out; }
+  const ref = Math.max(0, ...ids.map((id) => Number(heads[id]) || 0));
+  for (const id of ids) out[id] = neutral(clamp((Number(heads[id]) || 0) - ref, FOCUS_HEIGHT_RANGE), 0);
+  return out;
+}
+
+/** Blend the same weights as ground tracking, with the un-focused share of a transition neutral. */
+export function focusFramingAt(ops, offsets) {
+  let offsetM = 0;
+  for (const { kind, actor, k } of ops) {
+    if (kind !== 'focus') continue;
+    const v = offsets?.[actor];
+    if (v) offsetM += k * v;
+  }
+  return { offsetM };
+}
+
+export const focusActors = (cam) => [...new Set([cam.base, ...cam.keys].map(s => s.focus).filter(Boolean))];
 export const CAMERA_EASES = ['linear', 'in', 'out', 'inout'];
 export const CAMERA_LIMITS = { maxKeys: 100, maxDur: 10, followRange: [0, 1] };
 export const SPEAKER_DEFAULTS = { dur: 0.5, ease: 'inout', lead: 0.15, minShot: 0.8, outro: 'hold' };
@@ -83,6 +115,6 @@ export function speakerKeys(lines, base, opts) {
 export function cameraSummary(cam, mode = 'fixed') {
   const r = (n) => +n.toFixed(4), view = (s) => Object.fromEntries(CAMERA_VIEW_KEYS.map((k) => [k, r(s[k])]));
   const keys = (cam.keys || []).map((k) => ({ t: r(k.t), ...(k.dur > 0 ? { dur: r(k.dur), ease: k.ease || 'inout' } : { cut: true }), view: view(k), ...(k.focus && { focus: k.focus }), ...(k.follow && { follow: k.follow }), ...(k.auto && { auto: true }) }));
-  return { mode, dynamic: isDynamic(cam), base: { ...view(cam.base), ...(cam.base.focus && { focus: cam.base.focus }), ...(cam.base.follow && { follow: cam.base.follow }) },
+  return { mode, dynamic: isDynamic(cam), ...(cam.focusHeight !== undefined && { focusHeight: cam.focusHeight }), base: { ...view(cam.base), ...(cam.base.focus && { focus: cam.base.focus }), ...(cam.base.follow && { follow: cam.base.follow }) },
     keys, switches: keys.length, cuts: keys.filter((k) => k.cut).length, transitions: keys.filter((k) => !k.cut).length };
 }

@@ -5,7 +5,7 @@ import { SCENE_SCHEMA, FACES, LAYOUTS, layoutNames, orientationOf, resolveLayout
 
 import { roomView, VIEW_DEFAULTS } from './bg3d-config.mjs';
 import { parseFilter } from './fx-config.mjs';
-import { CAMERA_VIEW_KEYS, CAMERA_VIEW_RANGES, CAMERA_DEFAULTS, CAMERA_EASES, CAMERA_LIMITS, SPEAKER_DEFAULTS, SPEAKER_RANGES, SPEAKER_KEYS, makeState, speakerKeys, isDynamic } from './scene-camera.mjs';
+import { CAMERA_VIEW_KEYS, CAMERA_VIEW_RANGES, CAMERA_DEFAULTS, CAMERA_EASES, CAMERA_LIMITS, FOCUS_HEIGHT_RANGE, SPEAKER_DEFAULTS, SPEAKER_RANGES, SPEAKER_KEYS, makeState, speakerKeys, isDynamic } from './scene-camera.mjs';
 import { LOOKAT_DEFAULTS, LOOKAT_RANGES, LOOKAT_KEYS, LOOKAT_RESERVED, lineTarget, buildLookSegments, lookFrame } from './scene-look.mjs';
 
 export const SCENE_LIMITS = { maxActors: 4, maxLines: 60, maxFrames: 1800, maxPixels: 2.2e6, defaultGap: 0.3, resetAfter: 0.25 };
@@ -193,7 +193,7 @@ export function validateScene(body, ctx) {
     const c = body.camera;
     if (!isObj(c)) err('E_SCENE_SCHEMA', 'camera', 'camera must be an object');
     else {
-      keysOk(c, ['mode', 'view', 'lens', 'focus', 'follow', 'viewTimeline', 'speaker'], 'camera');
+      keysOk(c, ['mode', 'view', 'lens', 'focus', 'focusHeight', 'follow', 'viewTimeline', 'speaker'], 'camera');
       if (c.mode !== undefined && c.mode !== 'fixed' && c.mode !== 'speaker') err('E_SCENE_SCHEMA', 'camera.mode', 'camera.mode must be "fixed" or "speaker"');
       else if (c.mode === 'speaker') cameraMode = 'speaker';
       const cn = (v, d, lo, hi, path) => num(v, d, lo, hi, path, 'E_SCENE_CAMERA_RANGE');
@@ -230,6 +230,9 @@ export function validateScene(body, ctx) {
       const lens = c.lens === undefined ? undefined : cn(c.lens, 1, ...CAMERA_VIEW_RANGES.lens, 'camera.lens');
       if (c.lens !== undefined && !background.bg3d) err('E_SCENE_ROOM', 'camera.lens', NEED_ROOM);
       if (lens !== undefined) view = { ...view, lens };
+      const fh = c.focusHeight;
+      const focusHeight = fh === undefined || fh === 'auto' || fh === 'off' ? fh : cn(fh, undefined, ...FOCUS_HEIGHT_RANGE, 'camera.focusHeight');
+      if (fh !== undefined && !background.bg3d) err('E_SCENE_ROOM', 'camera.focusHeight', NEED_ROOM);
       const hasMove = c.focus !== undefined || c.follow !== undefined || c.viewTimeline !== undefined || cameraMode === 'speaker';
       if (hasMove && !background.bg3d) err('E_SCENE_ROOM', 'camera', NEED_ROOM);
       const baseFocus = c.focus === undefined ? null : focusOf(c.focus, null, 'camera.focus'), baseFollow = followOf(c.follow, null, 'camera.follow');
@@ -264,7 +267,7 @@ export function validateScene(body, ctx) {
         speakerRaw = c.speaker === undefined ? {} : c.speaker;
         if (!isObj(speakerRaw)) { err('E_SCENE_SCHEMA', 'camera.speaker', 'camera.speaker must be an object {shot, lens, dur, ease, lead, minShot, outro}'); speakerRaw = {}; }
       } else if (c.speaker !== undefined) err('E_SCENE_SCHEMA', 'camera.speaker', 'camera.speaker belongs to camera.mode "speaker"');
-      camera = { base, keys };
+      camera = { base, keys, ...(focusHeight !== undefined && { focusHeight }) };
     }
   }
 
@@ -392,7 +395,7 @@ export function validateScene(body, ctx) {
     schema: SCENE_SCHEMA, canvas: { ...canvas, orientation }, pre, post, gain, background, layout: { template: tpl, orientation },
     actors: actors.map((a) => ({ id: a.id, name: a.name, vrm: a.vrm, idle: a.idle, expr: a.expr, place: place[a.id], ...(lookOf.has(a.id) && { look: lookOf.get(a.id) }), ...(a.move.length && { move: a.move }), ...(a.animations.length && { animations: a.animations }), ...(a.actions.length && { actions: a.actions }) })),
     timeline: lines.map((l) => ({ id: l.id, speaker: l.speaker, audio: l.audio, text: l.text, start: l.start, end: l.end, dur: l.dur, rate: l.rate, expr: l.expr, action: l.action, ...(l.to && { to: l.to }) })),
-    highlight, nameplate, ...(background.bg3d && { view }), ...(filter && { filter }), ...(camera && isDynamic(camera) && { camera: { mode: cameraMode, base: camera.base, keys: camera.keys } }), speechDur, frames, videoSec: +videoSec.toFixed(3),
+    highlight, nameplate, ...(background.bg3d && { view }), ...(filter && { filter }), ...(camera && isDynamic(camera) && { camera: { mode: cameraMode, base: camera.base, keys: camera.keys, ...(camera.focusHeight !== undefined && { focusHeight: camera.focusHeight }) } }), speechDur, frames, videoSec: +videoSec.toFixed(3),
   };
   return { scene, warnings };
 }

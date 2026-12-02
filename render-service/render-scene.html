@@ -89,11 +89,12 @@ function eyeMapOf(vrm){ const m=vrm.lookAt?.applier?.rangeMapHorizontalOuter; if
 // (what /jobs calls every frame), then the camera is moved sideways by those displacements. focus = how far the actor stands from the room's stand point (slot, walk),
 // follow = how far it has walked from where it started (/jobs follow). Both are poseAt() of an actor, a pure function of t, so the camera has no state either: frame
 // order does not matter, and "where was the camera at t-0.2" (look-at to:"camera" while the camera moves) is answered the same way. Without spec.camera none of this runs.
-const _co=new THREE.Vector3(), _cp=new THREE.Vector3();
+const _co=new THREE.Vector3(), _cp=new THREE.Vector3(); let focusOffsetM=null;
 function camOffsetAt(ops,t,out){
   out.set(0,0,0);
   for(const o of ops){ const a=actors.get(o.actor); if(!a) continue; const p=poseAt(a,t,a.hNow), ref=o.kind==='focus'?room.info.stand:[a.roomFit.origin.x,0,a.roomFit.origin.z];
     out.x+=o.k*(p.x-ref[0]); out.z+=o.k*(p.z-ref[2]) }
+  if(focusOffsetM) out.y+=focusFramingAt(ops,focusOffsetM).offsetM;
   return out;
 }
 function placeCamera(cam,t){ const c=cameraAt(camSpec,t); room.view(cam,c); camOffsetAt(c.ops,t,_co); cam.position.add(_co); cam.updateMatrixWorld(true); return c }
@@ -147,6 +148,16 @@ window.initScene=async(spec)=>{
   // (idx x 0.37 s), so the blinks and sways do not run in step.
   for(const a of order) a.vrm.springBoneManager?.reset();
   for(const a of order){ a.player.params.mouthOpen=0; a.player.params.vowel=0; const k=8+(a.idx>0&&spec.actors[a.idx].idle!==false?Math.round(a.idx*0.37*24):0); for(let i=0;i<k;i++) draw(a,1/24,firstT) }
+  // Focus close-ups are authored for the room's reference figure: measure every actor's standing head
+  // height (metres above its own feet) so a shorter one can have the camera lowered instead of falling
+  // out of the picture. A solo actor is its own reference, so single-figure scenes render as before.
+  if(camSpec){
+    const heads={};
+    for(const a of order){ a.group.updateMatrixWorld(true); const bone=a.vrm.humanoid?.getRawBoneNode?.('head');
+      if(bone){ const p=bone.getWorldPosition(new THREE.Vector3()); heads[a.id]=+(p.y-a.group.position.y).toFixed(4) } }
+    focusOffsetM=focusOffsets(heads, camSpec.focusHeight??'auto');
+    window.__focusDebug={heads,offsets:focusOffsetM,mode:camSpec.focusHeight??'auto'};
+  }
   window.sceneReady=true;
   return {actors:info,renderer:rendererName(),room:room?.info};
 };
@@ -203,7 +214,7 @@ window.stepScene=(frame)=>{
   if(list.some(([a,f])=>a.look&&f.look)){ for(const [a] of list) a.group.updateMatrixWorld(true) }   // the targets' eyes are read from the matrices place() just set
   for(const [a,f] of list) a.lookNow=a.look&&f.look?computeLook(a,f.look,t):null;
   const applied={};
-  if(cam&&S.debugMotion) applied.__camera={position:camera.position.toArray(),fov:camera.fov,view:{x:cam.x,y:cam.y,zoom:cam.zoom,pitch:cam.pitch,yaw:cam.yaw,lens:cam.lens},ops:cam.ops};
+  if(cam&&S.debugMotion) applied.__camera={focus:window.__focusDebug||null,position:camera.position.toArray(),fov:camera.fov,view:{x:cam.x,y:cam.y,zoom:cam.zoom,pitch:cam.pitch,yaw:cam.yaw,lens:cam.lens},ops:cam.ops};
   for(const [a,f] of list){
     const bodyClip=a.clips?.activeBody(t)??false;
     for(const n of (bodyClip?[]:(f.acts||[]))){ a.player.act(n) }

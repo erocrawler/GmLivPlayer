@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { cameraAt, easeAt, makeState, speakerKeys, cameraSummary, isDynamic, cameraActors, CAMERA_DEFAULTS } from '../scene-camera.mjs';
+import { cameraAt, easeAt, makeState, speakerKeys, cameraSummary, isDynamic, cameraActors, focusOffsets, focusFramingAt, CAMERA_DEFAULTS } from '../scene-camera.mjs';
 import { validateScene, buildFramePlan, SceneValidationError } from '../scene-plan.mjs';
 import { fakeCtx, duo } from './helpers.mjs';
 
@@ -182,4 +182,34 @@ test('every shipped example validates, rooms too; the camera / filter examples r
   assert.ok(Object.keys(seen).length >= 16);
   assert.equal(seen['duo-room-camera.json'].camera.keys.length, 3); assert.equal(seen['duo-room-camera.json'].camera.keys[0].focus, 'arona');
   assert.equal(seen['duo-dialogue-camera.json'].camera.mode, 'speaker'); assert.ok(seen['duo-dialogue-camera.json'].camera.keys.length >= 4); assert.equal(seen['duo-dialogue-camera.json'].filter.grade, 0.5);
+});
+
+test('focus height: the tallest actor in the scene is the reference, a shorter one lowers the camera by the difference', () => {
+  const heads = { arona: 1.34, fish: 0.98 };
+  const o = focusOffsets(heads);
+  assert.equal(o.arona, 0, 'the tallest keeps the authored shot: Arona does not change');
+  near(o.fish, -0.36, 'the fish lowers the camera by its own shortfall');
+  assert.deepEqual(focusOffsets({ solo: 0.7 }), { solo: 0 }, 'a solo actor is its own reference: single-figure scenes render as before');
+  assert.deepEqual(focusOffsets({}), {}, 'no actors, no offsets');
+  assert.deepEqual(focusOffsets({ a: 1, b: 0.5 }, 'off'), { a: 0, b: 0 }, 'off = the legacy fixed height');
+  assert.deepEqual(focusOffsets({ a: 1, b: 0.5 }, -0.4), { a: -0.4, b: -0.4 }, 'a number overrides auto for every focused actor');
+  assert.deepEqual(focusOffsets({ a: 9, b: 0 }), { a: 0, b: -2 }, 'the offset is clamped to the range');
+  assert.deepEqual(focusOffsets({ a: 1.2, b: 1.2 }), { a: 0, b: 0 }, 'equal heights: nobody moves');
+});
+test('focus height: the vertical offset follows the same transition weights as the ground tracking', () => {
+  const off = { a: 0, b: -0.4 };
+  near(focusFramingAt([{ kind: 'focus', actor: 'b', k: 1 }], off).offsetM, -0.4);
+  near(focusFramingAt([{ kind: 'focus', actor: 'b', k: 0.5 }, { kind: 'focus', actor: 'a', k: 0.5 }], off).offsetM, -0.2, 'half way through a cut to the other speaker');
+  near(focusFramingAt([{ kind: 'focus', actor: 'b', k: 0.25 }, { kind: 'follow', actor: 'b', k: 0.75 }], off).offsetM, -0.1, 'follow never adds height');
+  assert.equal(focusFramingAt([], off).offsetM, 0);
+  assert.equal(focusFramingAt([{ kind: 'focus', actor: 'b', k: 1 }], null).offsetM, 0, 'no measurements: no offset');
+});
+
+test('camera.focusHeight: auto by default, off and a number are accepted, out of range and flat layouts are not', () => {
+  const face = (fh) => room({ mode: 'speaker', focusHeight: fh });
+  for (const v of ['auto', 'off', 0, 0.35, -0.2]) { const c = ok(face(v)).camera; assert.equal(c.focusHeight, v, String(v) + ' is accepted'); }
+  const auto = ok(room({ mode: 'speaker' })).camera; assert.equal(auto.focusHeight, undefined, 'auto is the default: the plan does not carry the word');
+  assert.deepEqual(codes(room({ mode: 'speaker', focusHeight: 5 })), ['E_SCENE_CAMERA_RANGE']);
+  assert.deepEqual(codes(room({ mode: 'speaker', focusHeight: 'tall' })), ['E_SCENE_CAMERA_RANGE']);
+  assert.deepEqual(codes(duo({ background: { image: 'bg.jpg' }, camera: { focusHeight: 'auto' } })), ['E_SCENE_ROOM'], 'a flat layout has no depth to frame');
 });
