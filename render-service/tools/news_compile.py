@@ -19,7 +19,9 @@ OUTRO_AFTER = 0.3
 
 def http(base, key, path, body=None):
     req = urllib.request.Request(base + path, data=(json.dumps(body).encode() if body is not None else None),
-                                 headers={'x-render-key': key, 'content-type': 'application/json'})
+                                 headers={'x-render-key': key, 'content-type': 'application/json',
+                                          # 公网入口在 Cloudflare 后面：默认的 Python-urllib User-Agent 会被拒（403, error code 1010）
+                                          'User-Agent': 'Mozilla/5.0 (news_compile.py)'})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, json.load(r)

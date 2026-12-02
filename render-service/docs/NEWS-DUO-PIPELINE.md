@@ -114,6 +114,7 @@ python3 render-service/tools/news_compile.py --screenplay sp.json --out scene.js
 - 阿罗娜不要直接改 `scene.json`；要改就回 hydrogen。
 
 ## 4. 已知限制（别白折腾）
+- 走公网 `https://arona.gmgard.com` 时，请求头必须带浏览器样的 `User-Agent`。Python `urllib` 默认的 UA 会被 Cloudflare 拒绝：`403`，正文 `error code: 1010`。这和 `content-type` 无关（2026-12-02 实测：同一把 key，默认 UA 403，加 UA 200；curl 默认 UA 200）。`news_compile.py` 已带 UA；阿罗娜自己写的请求代码也要带。
 - 普拉娜表情只有 5 个，没有脸红；阿罗娜有 19 个，用 `/info` 为准。
 - 普拉娜模型 `plana_polandick.vrm` 内置授权写「禁止再分发」，与来源页面（CC BY 4.0）不一致；公开发布前要 duo 判断。
 - `/scenes` 页面**没有开场弹簧骨预热**，第一帧头发/衣服可能被甩开约 1 秒。`/jobs` 有 `warm` 参数，`/scenes` 没有。遇到就告诉 duo，不要自己裁视频。
