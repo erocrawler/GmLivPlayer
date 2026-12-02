@@ -1,7 +1,10 @@
 # Deploying render-service to the 3090 (vast.ai) — repo layout → host layout
 
-Status: **procedure only; nothing in this document has been executed. Not deployed to the 3090** — `GET /info` having a `scenes` field is the only
-proof a host runs this code. Written 2026-12-01 together with `SYNC-2026-12-01.md` (which records what the host runs today); updated 2026-12-02
+Status: **DEPLOYED to the 3090 on 2026-12-02** in two batches — `GET /info` having a `scenes` field is the proof a host runs this code.
+Batch 1 = `a1c6a96` (09:28 CST; backup `service/server.mjs.bak-before-scenes-20261202T092822`); batch 2 = `228227e` (≈10:02 CST: camera + filter + highlight/nameplate off by default;
+backups `service/server.mjs.bak-before-camfx-20261202T100214` and `player/fx.js.bak-before-camfx-20261202T100214`). Host md5 after batch 2: `service/server.mjs` `47541fa9…`, `player/fx.js` `1b882002…`
+(`render.html` `02f17dbe…` and `bg3d-config.mjs` `400ada9e…` unchanged). Verified on the RTX 3090: `/jobs` (plain and with `filter`), `/scenes` solo, room duo, camera `viewTimeline`, `camera.mode:"speaker"`, `filter`.
+Free VRAM on that host is only ≈1.8 GiB while llama-cpp runs (a room duo with Arona + BlueFatFish passes the gate with ≈20 MiB to spare; two Aronas in the room would be refused with 507). The procedure below is what was executed. Written 2026-12-01 together with `SYNC-2026-12-01.md` (which records what the host runs today); updated 2026-12-02
 after the pre-deploy fixes (S1–S5, see "What changed before deploy" below).
 
 ## Why the layouts differ
