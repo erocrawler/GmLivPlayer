@@ -84,3 +84,29 @@ test('/info block: schema, vrm only, 4 actors, layouts, overlap unsupported; SCE
   assert.equal(i.schema, 'arona-scene/1'); assert.deepEqual(i.backends, ['vrm']); assert.equal(i.maxActors, 4); assert.deepEqual(Object.keys(i.layouts), ['solo', 'duo-lr', 'trio', 'quad', 'custom']); assert.equal(i.overlap, 'unsupported'); assert.equal(i.vram.minMiB, 1200); assert.equal(i.vram.marginMiB, 750); assert.match(i.vram.formula, /sum\(model MiB/); assert.deepEqual(i.canvasPresets.landscape, { width: 1280, height: 720 });
   const h2 = await harness({ env: { SCENES_QUIET: '', SCENES_MAX_ACTORS: '2' } }); assert.equal(h2.scenes.info().maxActors, 2); assert.equal((await call(h2, 'POST', '/scenes/validate', { ...scene(), actors: ['a', 'b', 'c'].map((id, k) => ({ id, vrm: ['x', 'y', 'z'][k] + '.vrm' })) })).body.code, 'E_SCENE_ACTOR_COUNT'); h2.close();
 });
+
+// ---- camera + filter surface (validate summary, /info) ----
+const roomCaps = (f) => (f === 'room.glb' ? { glb: { camera: {}, lights: [] }, config: { views: { wide: { zoom: 1 }, face: { y: 0.03, zoom: 3.2, lens: 3 } } } } : null);
+test('POST /scenes/validate with a moving camera returns plan.camera (keys, number of picture changes); a static camera / no camera adds nothing; E_SCENE_CAMERA_* are 400 with a path', async () => {
+  const h = await harness({ roomCaps }); try {
+    const room = (camera, e = {}) => scene({ background: { bg3d: 'room.glb' }, camera, ...e });
+    const ok = await call(h, 'POST', '/scenes/validate', room({ view: 'wide', viewTimeline: [{ t: 0.5, view: 'face', focus: 'a', dur: 0.4 }, { t: 2, view: 'wide', focus: null }] })); assert.equal(ok.status, 200);
+    const c = ok.body.plan.camera; assert.equal(c.dynamic, true); assert.equal(c.switches, 2); assert.equal(c.cuts, 1); assert.equal(c.transitions, 1); assert.equal(c.keys[0].focus, 'a'); assert.equal(c.keys[0].view.lens, 3); assert.equal(c.keys[0].dur, 0.4); assert.equal(c.keys[1].cut, true); assert.equal(c.base.zoom, 1);
+    const sp = await call(h, 'POST', '/scenes/validate', room({ mode: 'speaker', speaker: { outro: 'wide' } })); assert.equal(sp.status, 200); assert.equal(sp.body.plan.camera.mode, 'speaker'); assert.deepEqual(sp.body.plan.camera.keys.slice(0, 2).map((k) => k.focus), ['a', 'b']); assert.ok(sp.body.plan.camera.keys.every((k) => k.auto));
+    assert.equal((await call(h, 'POST', '/scenes/validate', room({ view: 'face' }))).body.plan.camera, undefined, 'a fixed view has no camera plan, so old plans are unchanged');
+    assert.equal((await call(h, 'POST', '/scenes/validate', scene())).body.plan.camera, undefined);
+    const bad = await call(h, 'POST', '/scenes/validate', room({ viewTimeline: [{ t: 1, dur: 3, view: 'face' }, { t: 2, view: 'wide' }] })); assert.equal(bad.status, 400); assert.equal(bad.body.code, 'E_SCENE_CAMERA_TIME'); assert.equal(bad.body.path, 'camera.viewTimeline');
+    const b2 = await call(h, 'POST', '/scenes/validate', room({ follow: 'nobody' })); assert.equal(b2.body.code, 'E_SCENE_CAMERA_TARGET'); assert.equal(b2.body.path, 'camera.follow');
+    const b3 = await call(h, 'POST', '/scenes/validate', room({ lens: 9 })); assert.equal(b3.body.code, 'E_SCENE_CAMERA_RANGE'); assert.equal(b3.body.path, 'camera.lens');
+    assert.equal(h.queue.length, 0);
+  } finally { h.close(); }
+});
+test('POST /scenes/validate with a filter echoes it; a bad one is E_SCENE_FILTER; /info.scenes lists the camera and filter capabilities', async () => {
+  const h = await harness({ roomCaps }); try {
+    const ok = await call(h, 'POST', '/scenes/validate', scene({ filter: { bloom: 0.5 } })); assert.equal(ok.status, 200); assert.deepEqual(ok.body.plan.filter, { preset: 'blue-night', bloom: 0.5 });
+    assert.equal((await call(h, 'POST', '/scenes/validate', scene())).body.plan.filter, undefined);
+    const bad = await call(h, 'POST', '/scenes/validate', scene({ filter: { bloom: 9 } })); assert.equal(bad.status, 400); assert.equal(bad.body.code, 'E_SCENE_FILTER'); assert.equal(bad.body.path, 'filter.bloom');
+    const info = h.scenes.info(); assert.deepEqual(info.camera.modes, ['fixed', 'speaker']); assert.equal(info.camera.ranges.zoom.max, 5); assert.equal(info.camera.viewTimeline.maxKeys, 100); assert.deepEqual(info.camera.viewTimeline.eases, ['linear', 'in', 'out', 'inout']);
+    assert.deepEqual(info.filter.presets, ['blue-night']); assert.ok(info.filter.keys.includes('dofRange')); assert.equal(info.filter.strength.max, 2); assert.equal(info.camera.speaker.defaults.minShot, 0.8);
+  } finally { h.close(); }
+});
