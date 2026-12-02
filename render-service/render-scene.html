@@ -18,7 +18,7 @@ import { VrmBody } from '/dist-multi/vrm.js'
 import { placeActor, highlightAt, plateAnchor, lerp, lerpHex, CAMERA, FACE_YAW_DEG } from '/scene-core.mjs'
 import { resolveMove, moveAt } from '/scene-motion.mjs'
 import { actorClips, animationLoader } from '/scene-clips.mjs'
-import { cameraAt } from '/scene-camera.mjs'
+import { cameraAt, focusOffsets, focusFramingAt } from '/scene-camera.mjs'
 import { D2R, dirAngles, lookAngles, boneShares, eyeTurn } from '/scene-look.mjs'
 const q=new URLSearchParams(location.search), W=+q.get('w'), H=+q.get('h');
 const canvas=document.getElementById('stage'); canvas.width=W; canvas.height=H; canvas.style.width=W+'px'; canvas.style.height=H+'px';
