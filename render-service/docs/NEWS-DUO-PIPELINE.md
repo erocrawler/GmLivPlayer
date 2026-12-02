@@ -92,10 +92,12 @@ python3 render-service/tools/news_compile.py --screenplay sp.json --out scene.js
 
 ### 步骤 9：取片发群
 - `GET /scenes/<id>/video.mp4`，存本地。
-- 发群：**用群文件**（`message` 工具直接发 mp4 会显示 sent 但群里看不到）；走 `scripts/send_groupfile.py <文件> <群号> <显示名>`，返回 `retcode: 0` 且带 `file_id` 才算发出。
+- 发群：**用群文件**（NapCat 的 `upload_group_file`；`message` 工具直接发 mp4 会显示 sent 但群里看不到）。`scripts/send_groupfile.py` 是普拉娜这边工作区的脚本，**阿罗娜没有它**，用你自己平时发群文件的方式即可。验收：接口返回 `retcode: 0` 且带 `file_id`。
 - 同时把 `sp.json`（剧本）和 `scene.json` 留档到 `news/<日期>/`，让 duo 能复盘。
 
 ## 3. 格式细节（给阿罗娜核对用）
+
+**脚本强制的固定项**：`tools/news_compile.py` 会无视 hydrogen 写的 `scene.actors`（固定为阿罗娜 scale 0.83 / 普拉娜 scale 1）；竖屏时无视 `scene.base_view` 和 `scene.cx`，强制用下面的全景机位和站位；竖屏下 `shot.view:"wide"` 自动换成这个全景机位（命名视角 wide 在竖屏里人物太小）。所以 hydrogen 抄错或漏写这几项不影响出片。
 
 **剧本 `sp.json`** 由 hydrogen 产出，阿罗娜只补 `lines[i].audio`：
 ```

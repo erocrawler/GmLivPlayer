@@ -13,6 +13,13 @@
 """
 import argparse, json, sys, urllib.request, urllib.error
 
+# 固定事实由脚本强制，不信任 hydrogen 的输出（避免它自己改模型/比例/机位）：
+FIXED_ACTORS = [
+    {'id': 'arona', 'vrm': 'arona_toon3c.vrm', 'name': 'アロナ', 'scale': 0.83},   # 与普拉娜等高（实测 425:424 px）
+    {'id': 'plana', 'vrm': 'plana_polandick.vrm', 'name': 'プラナ', 'scale': 1},
+]
+FIXED_PORTRAIT = {'base_view': {'x': 0, 'y': 0.2, 'zoom': 1.55, 'pitch': 0, 'yaw': 0, 'lens': 1},   # 竖屏两人全身入画
+                  'cx': {'arona': 0.36, 'plana': 0.64}}
 LEAD = 0.15      # 镜头比句首提前开始过渡
 DUR_DEFAULT = 0.5
 OUTRO_AFTER = 0.3
@@ -33,7 +40,11 @@ def fail(errors):
     print(json.dumps({'ok': False, 'errors': errors}, ensure_ascii=False)); sys.exit(2)
 
 def build(sp, with_timing, starts, ends, info):
-    sc = sp['scene']; lines = sp['lines']
+    sc = dict(sp['scene']); lines = sp['lines']
+    sc['actors'] = FIXED_ACTORS                                   # 角色/模型/比例固定
+    portrait = sc.get('canvas', 'portrait') == 'portrait'
+    if portrait:                                                  # 竖屏机位与站位固定（命名视角 wide 在竖屏里人物只占约 20% 高）
+        sc['base_view'] = FIXED_PORTRAIT['base_view']; sc['cx'] = FIXED_PORTRAIT['cx']
     canvas = {'orientation': sc.get('canvas', 'portrait'), 'fps': 24}
     d = {'schema': 'arona-scene/1', 'canvas': canvas, 'pre': 0.6, 'post': 1.2,
          'background': {'bg3d': sc.get('room', 'arona_room.glb')},
@@ -61,7 +72,8 @@ def build(sp, with_timing, starts, ends, info):
         for i, ln in enumerate(lines):
             shot = ln.get('shot')
             if not shot: continue
-            k = {'t': round(starts[i] - LEAD, 3), 'view': shot['view'], 'dur': shot.get('dur', DUR_DEFAULT)}
+            v = base_view if (shot['view'] == 'wide' and portrait) else shot['view']
+            k = {'t': round(starts[i] - LEAD, 3), 'view': v, 'dur': shot.get('dur', DUR_DEFAULT)}
             if shot.get('focus'): k['focus'] = shot['focus']
             if shot.get('lens'): k['lens'] = shot['lens']
             keys.append(k)
