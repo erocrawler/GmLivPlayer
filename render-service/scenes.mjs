@@ -126,6 +126,19 @@ export function createScenes(d) {
   const run = (cmd, args, timeoutMs = ffmpegTimeoutMs) => new Promise((resolve, reject) => execFile(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 24, timeout: timeoutMs, killSignal: 'SIGKILL' }, (e, so, se) =>
     (e ? reject(e.killed && !e.code ? err('E_SCENE_TIMEOUT', `ffmpeg timed out after ${+(timeoutMs / 1000).toFixed(1)} s and was killed`) : new Error(`${cmd}: ${String(se || e.message).slice(-300)}`)) : resolve(so))));
 
+  // S1: the render page is ours (static files from PLAYER, served on 127.0.0.1:INTERNAL). When one of its files is missing (404), a request fails, the page throws while loading or Chromium crashes,
+  // waiting for window.sceneReady would only end at the 180 s load timeout while the shared queue stands still. The guard turns those events into an immediate E_SCENE_PAGE_LOAD / E_SCENE_PAGE_CRASH:
+  // every wait of the run is raced against it. Only OUR origin counts (a stray favicon request or a third-party URL must not fail a scene); pageerror is fatal only until the page reports ready.
+  const guardPage = (page, origin, id) => {
+    let kill; const dead = new Promise((_, rej) => { kill = rej; }); dead.catch(() => {}); let loading = true;
+    const ours = (u) => typeof u === 'string' && u.startsWith(origin + '/') && !/\/favicon\.ico(\?|$)/.test(u), rel = (u) => u.slice(origin.length).slice(0, 120);
+    page.on('response', (r) => { const st = r.status(); if (st >= 400 && ours(r.url())) kill(err('E_SCENE_PAGE_LOAD', `the render page could not load ${rel(r.url())} (HTTP ${st})`)); });
+    page.on('requestfailed', (q) => { if (ours(q.url())) kill(err('E_SCENE_PAGE_LOAD', `the render page could not load ${rel(q.url())} (${q.failure?.()?.errorText || 'request failed'})`)); });
+    page.on('pageerror', (e) => { log('scene', id, 'pageerror', String(e).slice(0, 300)); if (loading) kill(err('E_SCENE_PAGE_LOAD', 'page error while loading: ' + String(e?.message || e).slice(0, 200))); });
+    page.on('crash', () => kill(err('E_SCENE_PAGE_CRASH', 'the render page (Chromium tab) crashed')));
+    return { race: (p) => Promise.race([p, dead]), ready: () => { loading = false; } };
+  };
+
   let drawtextOk = null;
   const hasDrawtext = async () => { if (drawtextOk === null) drawtextOk = /\bdrawtext\b/.test(await run(env.FFMPEG || 'ffmpeg', ['-hide_banner', '-filters'], Math.min(ffmpegTimeoutMs, 20000)).catch(() => '')); return drawtextOk; };
 
@@ -148,24 +161,24 @@ export function createScenes(d) {
       const q = new URLSearchParams({ w: W, h: H }); if (sc.background.image) q.set('bg', `/assets/bg/${sc.background.image}`); else if (sc.background.color) q.set('bgc', sc.background.color);
       browser = await chromium.launch(launchOptions());
       const page = await browser.newPage({ viewport: { width: W, height: H } }); const cdp = await page.context().newCDPSession(page);
-      page.on('pageerror', (e) => log('scene', job.id, 'pageerror', String(e).slice(0, 300)));
-      await page.goto(`http://127.0.0.1:${INTERNAL}/render-scene.html?${q}`, { waitUntil: 'domcontentloaded' });
-      await page.waitForFunction(() => window.sceneReady || window.err, null, { timeout: loadTimeoutMs });
-      const pe = await page.evaluate(() => window.err); if (pe) throw err('E_SCENE_LAYER_FAILED', 'page: ' + pe);
+      const guard = guardPage(page, `http://127.0.0.1:${INTERNAL}`, job.id);
+      await guard.race(page.goto(`http://127.0.0.1:${INTERNAL}/render-scene.html?${q}`, { waitUntil: 'domcontentloaded' }));
+      await guard.race(page.waitForFunction(() => window.sceneReady || window.err, null, { timeout: loadTimeoutMs }));
+      const pe = await guard.race(page.evaluate(() => window.err)); if (pe) throw err('E_SCENE_LAYER_FAILED', 'page: ' + pe);
       const { bg3d, config } = sc.background;
       const spec = { firstT: plan.frame(0).t, debugMotion: !!env.SCENES_FRAMELOG,
         actors: sc.actors.map((a) => ({ id: a.id, name: a.name, url: `/assets/vrm/${a.vrm}`, idle: a.idle, place: a.place, move: a.move, animations: a.animations, look: a.look || null })),
         highlight: sc.highlight, nameplate: sc.nameplate,
         ...(bg3d && { room: { url: `/assets/bg3d/${bg3d}`, config, view: sc.view } }) };
-      const init = await withTimeout(page.evaluate((s) => window.initScene(s), spec), loadTimeoutMs, 'loading the scene');
+      const init = await guard.race(withTimeout(page.evaluate((s) => window.initScene(s), spec), loadTimeoutMs, 'loading the scene')); guard.ready();
       job.renderer = await page.evaluate(() => window.renderer()); job.init = init;
       // 3. frames, with a clock for the whole loop and one for each frame (a hung page.evaluate must not hold the runner for ever)
       const t0 = Date.now(), deadline = t0 + totalTimeoutMs(frames), logFrames = env.SCENES_FRAMELOG ? [] : null;
       for (let i = 0; i < frames; i++) {
         if (Date.now() > deadline) throw err('E_SCENE_TIMEOUT', `scene exceeded its ${Math.round(totalTimeoutMs(frames) / 1000)} s budget at frame ${i}/${frames}`);
         const f = plan.frame(i);
-        const applied = await withTimeout(page.evaluate((p) => window.stepScene(p), { t: f.t, dt: 1 / fps, actors: f.actors }), frameTimeoutMs, `frame ${i} (step)`);
-        const r = await withTimeout(cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 90 }), frameTimeoutMs, `frame ${i} (screenshot)`);
+        const applied = await guard.race(withTimeout(page.evaluate((p) => window.stepScene(p), { t: f.t, dt: 1 / fps, actors: f.actors }), frameTimeoutMs, `frame ${i} (step)`));
+        const r = await guard.race(withTimeout(cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 90 }), frameTimeoutMs, `frame ${i} (screenshot)`));
         fs.writeFileSync(`${fr}/${String(i).padStart(5, '0')}.jpg`, Buffer.from(r.data, 'base64')); job.progress = +((i + 1) / frames).toFixed(3);
         if (logFrames) logFrames.push({ i, t: +f.t.toFixed(4), speaker: f.speaker, sent: Object.fromEntries(Object.entries(f.actors).map(([id, a]) => [id, { mouth: +a.mouth.toFixed(4), hl: +a.hl.toFixed(4), ...(a.look && { look: a.look }) }])), applied });
       }
