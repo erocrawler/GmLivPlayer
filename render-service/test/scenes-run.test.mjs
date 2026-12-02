@@ -79,3 +79,34 @@ test('S2: a browser that never closes is abandoned after SCENE_CLOSE_TIMEOUT_MS 
   const { scenes, job } = await makeJob({ chromium, env: { FFMPEG: ff.bin, SCENE_CLOSE_TIMEOUT_MS: '300' } });
   const t0 = Date.now(), e = await settle(scenes.runScene(job)); assert.equal(e, null); assert.ok(Date.now() - t0 < 4000); assert.equal(state.closed, 1); assert.equal(killed, 'SIGKILL');
 });
+
+// ---------------------------------------------------------------- S1: a page that cannot load fails at once, not after the 180 s load timeout
+const ORIGIN = 'http://127.0.0.1:0';   // INTERNAL = 0 in this harness
+const res = (url, status) => ({ status: () => status, url: () => url });
+const never = () => new Promise(() => {});
+async function failsFast(hooks, code, re, { env = {} } = {}) {
+  const { chromium, state } = fakeChromium({ onWait: never, ...hooks }), ff = fakeFfmpeg('ff-ok-s1', 'ok');
+  const { scenes, job, dirs } = await makeJob({ chromium, env: { FFMPEG: ff.bin, ...env } });
+  const t0 = Date.now(), e = await settle(scenes.runScene(job)), took = Date.now() - t0;
+  assert.ok(e, 'must reject'); assert.equal(e.code, code); assert.match(e.message, re); assert.equal(job.errorCode, code); assert.ok(took < 3000, `failed in ${took} ms (the load timeout is 180000)`);
+  assert.equal(state.closed, 1, 'browser closed'); assert.equal(fs.existsSync(dirs.job), false); assert.equal(fs.existsSync(dirs.shm), false);
+  return { e, state };
+}
+test('S1: a page module that 404s (the real-world repro: scene-look.mjs missing) -> E_SCENE_PAGE_LOAD at once, naming the file', async () => {
+  await failsFast({ onGoto: (p) => { p.emit('response', res(`${ORIGIN}/render-scene.html?w=320`, 200)); p.emit('response', res(`${ORIGIN}/scene-look.mjs`, 404)); } }, 'E_SCENE_PAGE_LOAD', /\/scene-look\.mjs \(HTTP 404\)/);
+});
+test('S1: a failed request on our origin, a pageerror while loading, and a Chromium crash all end the run at once', async () => {
+  await failsFast({ onGoto: (p) => p.emit('requestfailed', { url: () => `${ORIGIN}/dist-multi/vrm.js`, failure: () => ({ errorText: 'net::ERR_CONNECTION_REFUSED' }) }) }, 'E_SCENE_PAGE_LOAD', /dist-multi\/vrm\.js.*ERR_CONNECTION_REFUSED/);
+  await failsFast({ onGoto: (p) => p.emit('pageerror', new Error('SyntaxError: boom')) }, 'E_SCENE_PAGE_LOAD', /page error while loading: SyntaxError: boom/);
+  await failsFast({ onGoto: (p) => p.emit('crash') }, 'E_SCENE_PAGE_CRASH', /crashed/);
+});
+test('S1: a page that dies in the middle of the frame loop (crash) is not waited for frame after frame', async () => {
+  let n = 0; const { state } = await failsFast({ onWait: undefined, onStep: (p) => { if (++n === 3) { p.emit('crash'); return never(); } return {}; } }, 'E_SCENE_PAGE_CRASH', /crashed/, { env: { SCENE_FRAME_TIMEOUT_MS: '1500' } });
+  assert.ok(state.frames <= 3);
+});
+test('S1: noise that must NOT fail a scene: favicon 404, another origin, 200/304 answers, a pageerror after the page reported ready', async () => {
+  const { chromium } = fakeChromium({ onGoto: (p) => { p.emit('response', res(`${ORIGIN}/favicon.ico`, 404)); p.emit('response', res('https://elsewhere.example/x.js', 404)); p.emit('response', res(`${ORIGIN}/scene-core.mjs`, 304)); p.emit('requestfailed', { url: () => 'https://elsewhere.example/y', failure: () => null }); },
+    onInit: (p) => ({ actors: [], room: null }), onStep: (p) => { p.emit('pageerror', new Error('late and harmless')); return {}; } });
+  const { scenes, job } = await makeJob({ chromium, env: { FFMPEG: fakeFfmpeg('ff-ok-s1b', 'ok').bin } });
+  assert.equal(await settle(scenes.runScene(job)), null); assert.ok(job.bytes > 0);
+});
