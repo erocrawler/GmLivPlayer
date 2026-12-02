@@ -180,6 +180,8 @@ try{
   if(hooks.length) body.onBeforeRender=()=>{ for(const h of hooks) h() };
   window.step=(mouth,dt)=>{ curT=clock-pre; const v=viewAt(curT); follow=v&&v.follow!==undefined?v.follow:follow0; if(v){ player.view.x=v.x; player.view.y=v.y; player.view.zoom=v.zoom; player.view.pitch=v.pitch; player.view.yaw=v.yaw; player.view.gaze=v.gaze; if(bg3d) body.setRoomLens(v.lens||1) } player.params.mouthOpen=Math.max(0,Math.min(1,mouth)); player.params.vowel=0; player.draw(dt); clock+=dt; return 1 };
   window.setExprs=m=>player.setExpressions(m);
+  // Warm-up for spring bones: draw n frames without advancing clock/curT (frame 0 keeps its time), nothing is captured.
+  window.warmup=(n,dt)=>{ for(let i=0;i<n;i++) player.draw(dt); return n };
   window.act=n=>{ if(activeClipAt(curT)>=0) return; try{player.act(n)}catch(e){} };
   window.exprIds=()=>player.expressions.map(e=>e.id);
   window.renderer=()=>{ const g=document.createElement('canvas').getContext('webgl2'); const x=g&&g.getExtension('WEBGL_debug_renderer_info'); return x?g.getParameter(x.UNMASKED_RENDERER_WEBGL):'unknown' };
