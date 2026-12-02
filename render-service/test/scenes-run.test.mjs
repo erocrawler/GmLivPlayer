@@ -110,3 +110,20 @@ test('S1: noise that must NOT fail a scene: favicon 404, another origin, 200/304
   const { scenes, job } = await makeJob({ chromium, env: { FFMPEG: fakeFfmpeg('ff-ok-s1b', 'ok').bin } });
   assert.equal(await settle(scenes.runScene(job)), null); assert.ok(job.bytes > 0);
 });
+
+// ---------------------------------------------------------------- S4: one structured summary line at the start and one at the end
+const summaries = (lines) => lines.filter((l) => l[0] === 'scene-summary').map((l) => JSON.parse(l[1]));
+test('S4: a good run logs start+end summaries (id, actors, frames, renderer, VRAM gate verdict, free VRAM before/after, seconds, result)', async () => {
+  const lines = [], vrams = [4000, 3900]; const { chromium } = fakeChromium({ onInit: () => ({ actors: [], room: null }) });
+  const { scenes, job } = await makeJob({ chromium, log: (...a) => lines.push(a), freeVramMiB: () => vrams.shift() ?? 3900, env: { FFMPEG: fakeFfmpeg('ff-ok-s4', 'ok').bin } });
+  assert.equal(await settle(scenes.runScene(job)), null);
+  const [s, e, ...more] = summaries(lines); assert.equal(more.length, 0); assert.equal(s.ev, 'start'); assert.equal(e.ev, 'end'); assert.equal(s.id, job.id); assert.equal(e.id, job.id);
+  assert.equal(s.actors, 2); assert.equal(s.frames, job.frames); assert.equal(s.vramGate, 'pass'); assert.equal(s.vramNeedMiB, 623); assert.equal(s.vramGateMiB, 1373); assert.equal(s.freeVramBeforeMiB, 4000); assert.equal(s.renderer, null);
+  assert.equal(e.renderer, 'fake-gl'); assert.equal(e.freeVramBeforeMiB, 4000); assert.equal(e.freeVramAfterMiB, 3900); assert.equal(e.result, 'ok'); assert.equal(e.code, null); assert.ok(e.elapsedSec >= 0 && e.bytes > 0 && e.renderSec >= 0);
+});
+test('S4: a failed run still logs its end line with result=error and the code; no GPU -> free VRAM is "n/a", gate verdict "n/a"; a low-VRAM refusal shows verdict "fail"', async () => {
+  let lines = []; let r = await makeJob({ chromium: fakeChromium({ onGoto: (p) => p.emit('response', res(`${ORIGIN}/scene-look.mjs`, 404)), onWait: never }).chromium, log: (...a) => lines.push(a), freeVramMiB: () => -1 });
+  assert.ok(await settle(r.scenes.runScene(r.job))); let [s, e] = summaries(lines); assert.equal(s.vramGate, 'n/a'); assert.equal(s.freeVramBeforeMiB, 'n/a'); assert.equal(e.freeVramAfterMiB, 'n/a'); assert.equal(e.result, 'error'); assert.equal(e.code, 'E_SCENE_PAGE_LOAD');
+  lines = []; r = await makeJob({ chromium: fakeChromium().chromium, log: (...a) => lines.push(a), freeVramMiB: () => 1000 });
+  assert.equal((await settle(r.scenes.runScene(r.job))).code, 'E_SCENE_RESOURCE'); [s, e] = summaries(lines); assert.equal(s.vramGate, 'fail'); assert.equal(s.freeVramBeforeMiB, 1000); assert.equal(e.code, 'E_SCENE_RESOURCE');
+});

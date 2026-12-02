@@ -146,8 +146,12 @@ export function createScenes(d) {
     const sc = job.scene, W = sc.canvas.width, H = sc.canvas.height, fps = sc.canvas.fps, n = sc.actors.length;
     const dir = `${JOBS}/${job.id}`, fr = `${SHM}/${job.id}`; fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(fr, { recursive: true });
     let browser = null, ok = false;
+    // S4: one structured line when a scene starts and one when it ends (ok or not): grep 'scene-summary' in the service log. freeVramMiB is n/a without nvidia-smi (the gate is then not applied).
+    const t00 = Date.now(), vram = freeVramMiB(), vg = vramFor(sc), na = (v) => (v >= 0 ? v : 'n/a'), verdict = vram < 0 ? 'n/a' : vram >= vg.gate ? 'pass' : 'fail';
+    const summary = (ev, extra = {}) => log('scene-summary', JSON.stringify({ ev, id: job.id, actors: n, frames: job.frames, fps, size: `${W}x${H}`, renderer: job.renderer ?? null, vramNeedMiB: vg.need, vramGateMiB: vg.gate, vramGate: verdict, freeVramBeforeMiB: na(vram), ...extra }));
+    summary('start');
     try {
-      const vram = freeVramMiB(), vg = vramFor(sc); if (vram >= 0 && vram < vg.gate) throw err('E_SCENE_RESOURCE', `insufficient free VRAM: ${vram} MiB (need ${vg.gate})`);
+      if (vram >= 0 && vram < vg.gate) throw err('E_SCENE_RESOURCE', `insufficient free VRAM: ${vram} MiB (need ${vg.gate})`);
       const disk = freeDiskMB(); if (disk < MIN_DISK_MB) throw err('E_SCENE_RESOURCE', `insufficient free disk: ${disk} MB (need ${MIN_DISK_MB})`);
       const shm = freeShmMB(); if (shm < MIN_SHM_MB) throw err('E_SCENE_RESOURCE', `insufficient free /dev/shm: ${shm} MB (need ${MIN_SHM_MB})`);
       // 1. audio: every line's samples onto its speaker's track and the mix; each speaker's mouth envelope comes from its own track
@@ -204,6 +208,7 @@ export function createScenes(d) {
       if (browser) await withTimeout(browser.close(), closeTimeoutMs, 'closing the browser').catch(() => { try { browser.process?.()?.kill('SIGKILL'); } catch {} });   // a browser that will not close must not hold the queue either
       fs.rmSync(fr, { recursive: true, force: true });
       if (!ok) fs.rmSync(dir, { recursive: true, force: true });   // a failed scene leaves nothing on the root disk
+      summary('end', { freeVramAfterMiB: na(freeVramMiB()), elapsedSec: +((Date.now() - t00) / 1000).toFixed(1), renderSec: job.renderSec ?? null, result: ok ? 'ok' : 'error', code: ok ? null : job.errorCode || 'E_SCENE_LAYER_FAILED', ...(ok ? { bytes: job.bytes } : {}) });
     }
   }
   return { route, info, runScene, ctx, quiet };
