@@ -69,6 +69,9 @@ passes `?fx=`. `/info` lists the available presets under `filters`, and a finish
 costs roughly 60 MiB of extra VRAM and little time at 768x768 (measured on an RTX 3090 shared with other services), so
 the free-VRAM guard still applies.
 
+`POST /scenes` takes the same `filter` (same `fx.js`, same names and range; strict number types, errors are `E_SCENE_FILTER`), see
+[docs/scenes.md](docs/scenes.md) §3.6; the shared reading of the field lives in `fx-config.mjs`.
+
 ## 3D room background (`bg3d`)
 
 A VRM job can stand in a 3D room: `bg3d: "<name>.glb"` draws that GLB and the VRM in one three.js scene (the room's

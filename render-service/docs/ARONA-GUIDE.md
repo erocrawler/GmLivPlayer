@@ -23,11 +23,11 @@
 - 2 到 4 个角色同时出现在一个画面里，轮流说话，出一条视频。
 - 例：双人对话；三人聊天；两个人在房间里走过来说话。
 - 只能是 VRM 角色。
+- 想要镜头跟着说话的人切换、或加夜间蓝调滤镜（见 4.5）：也用 /scenes（镜头只在 3D 房间里有）。
 
 用 /jobs（和以前一样）：
 - 只有一个角色在说话。
 - 角色是 LivLiv 或 Live2D（/scenes 不支持）。
-- 需要滤镜（blue-night）。/scenes 没有滤镜。
 
 两个都能做单人时：用 /jobs。它更成熟。
 
@@ -145,6 +145,8 @@ curl -s -H "x-render-key: $K" $B/scenes/<id>/video.mp4 -o scene.mp4
 - `background`：`{"color": "#1f2a44"}` 纯色；`{"image": "<已上传的背景图名>"}`；`{"bg3d": "arona_room.glb"}` 3D 房间。
 - `layout`：`{"template": "duo-lr"}`。可选 solo、duo-lr、trio、quad。不写就按人数自动选。
 - `lookAt`：`{"mode": "auto"}` 打开"说话时互相看"。见 4.4。
+- `camera`：镜头（视角、切换、特写）。**只在 3D 房间里有效**。见 4.5。
+- `filter`：滤镜，目前只有 `"blue-night"`。见 4.5。
 
 署名（模型作者信息）会自动烧在视频左下角。不能改，也不能关。
 
@@ -181,6 +183,61 @@ curl -s -H "x-render-key: $K" $B/scenes/<id>/video.mp4 -o scene.mp4
   - 想指定这句话对谁说：在这条台词里写 `"to": "<对方的 id>"`；对着镜头说写 `"to": "camera"`。
   - `to` 不能是自己。
   已知限制：双人站位里头最多转 35°，剩下一点由眼球补。要更正对，调大 `lookAt.maxYawDeg`，但脖子会显得夸张。
+
+4.5 镜头切换（camera）和滤镜（filter）：`examples/duo-room-camera.json`、`examples/duo-room-speaker-filter.json`、`examples/duo-filter-flat.json`、`examples/duo-dialogue-camera.json`
+  这几个示例 2026-12-02 已在本机验证：`/scenes/validate` 全部 200，并且在软渲染上各出过一条短片、抽帧看过（镜头确实在动，名牌跟着头走，滤镜生效）。3090 上的速度和显存**待验证**。
+
+  什么时候用镜头：
+  - 想让画面"跟着说话的人走"：谁开口，镜头就过渡到谁的特写。
+  - 想从全景慢慢推近到某个人，说完再退回全景。
+  - 人物在房间里走动，想让镜头陪着走。
+  什么时候别用：
+  - 纯色背景或图片背景：镜头字段会被拒绝（E_SCENE_ROOM）。平面场景只有固定镜头。要镜头就把背景换成 3D 房间（`"background": {"bg3d": "arona_room.glb"}`，3090 上有没有这个房间：**待验证**，先看 `GET /info` 的 `bg3d`）。
+  - 一条很短的快讯：不切镜头最稳。镜头切太勤会让人晕，一条视频切 3 到 6 次就够了。
+
+  最省事（自动特写，`camera.mode: "speaker"`）：
+  ```json
+  "camera": { "mode": "speaker", "view": "wide",
+              "speaker": { "shot": { "zoom": 1.6, "lens": 1.6, "y": 0.05 }, "outro": "wide" } }
+  ```
+  - 每次换说话人，镜头在他开口前约 0.15 秒开始过渡到他。同一个人连着说不会重复切。
+  - 不到 0.8 秒的短插话不会切过去（镜头留在上一位身上）。
+  - `outro: "wide"`：最后一句说完，回到 `view`（全景）。不写就停在最后一位身上。
+  - `shot` 是特写长什么样。不写就用房间自带的 `half` 视角；房间自带的视角是按竖屏调的，横屏会偏紧（只拍到头和肩）。
+    上面这组数字（`zoom 1.6, lens 1.6, y 0.05`）是在 Arona 教室、640×360 横屏里看过的"到膝盖的中景"；别的房间、别的画面比例：**待验证**，先出一条短的看一眼。
+  - 不会看台词内容，只看"现在是谁在说话"。要精确导演，用下面的手动方式。
+
+  手动指定（`camera.viewTimeline`）：
+  ```json
+  "camera": {
+    "view": "wide",
+    "viewTimeline": [
+      { "t": 0.9, "view": { "zoom": 1.6, "lens": 1.6, "y": 0.05 }, "focus": "arona", "dur": 0.6 },
+      { "t": 2.0, "view": { "zoom": 1.6, "lens": 1.6, "y": 0.05 }, "focus": "miku",  "dur": 0.5 },
+      { "t": 3.7, "view": "wide", "focus": null, "dur": 0.8 }
+    ]
+  }
+  ```
+  - `t`：从第一句音频开始算的秒数（和 `move` 一样）。
+  - `view`：房间自带的视角名（`wide`、`half`、`bust`、`face`、`full`…，看 `GET /info` 的 `bg3d`），或者一组数字 `{x, y, zoom, pitch, yaw, lens}`。
+  - `focus`：写角色 id，镜头就对着那个人。两个人左右站开时，不写 `focus` 的话 `face` 之类的特写只会拍到两人中间的墙。
+  - `dur`：过渡用几秒（0 到 10）。**不写就是硬切**。要慢慢推过去就写 0.4 到 0.8。
+  - 一个关键帧的过渡必须在下一个关键帧开始前结束，否则 E_SCENE_CAMERA_TIME。
+  - 关键帧里不写 `view` = 回到基础 `camera.view` 不变。
+  - 先 `/scenes/validate`：回包的 `plan.camera.keys` 列出每个关键帧，`switches` 是画面切换总次数。
+
+  人物走动时镜头陪着走：`"camera": {"view": "full", "follow": "arona"}`。该角色必须有 `move`，否则 E_SCENE_CAMERA_TARGET。
+  `follow` 写角色 id（多人场景必须指明跟谁）。想让镜头只跟一半：`{"actor": "arona", "amount": 0.5}`。
+
+  滤镜（`filter`，纯色、图片、3D 房间都能用）：
+  ```json
+  "filter": "blue-night"
+  "filter": { "preset": "blue-night", "grade": 0.5, "bloom": 0.6, "dof": 0.5 }
+  ```
+  - 目前只有一个预设 `blue-night`（夜间蓝调：背景变蓝变暗，人物加一点光晕和描边）。它是**夜景**风格，不适合要"早晨明亮"的画面；想淡一点就把 `grade` 调小。
+  - 可调项：`bloom`（光晕）、`dof`（景深，只在房间里有）、`dofRange`、`grade`（调色）、`outline`（描边）、`bgBlur`（背景虚化，纯色/图片背景用）、`sparkle`（光点）。每项 0 到 2，1 = 预设，0 = 关掉这一项。和 /jobs 的同名字段意思一样。
+  - 名牌（角色名）画在最上面，**不会被滤镜处理**。
+  - 滤镜会让渲染变慢（房间里还有景深）。显存门槛**没有**把滤镜多用的显存算进去（/jobs 单角色 768×768 实测约多 60 MiB；/scenes 大画面+房间会更多，没测过）：待验证。
 
 ---------------------------------------------------------------------
 5. 双人对话示例
@@ -225,7 +282,7 @@ curl -s -H "x-render-key: $K" $B/scenes/<id>/video.mp4 -o scene.mp4
 ```
 
 镜头和布局（以已实现的为准）：
-- 推荐：横屏 1280×720、`duo-lr`（两人左右各一）、固定镜头。镜头只有固定一种，没有切换、没有特写。
+- 推荐：横屏 1280×720、`duo-lr`（两人左右各一）、固定镜头。这是纯色背景的做法；要镜头切换看 5.1。
 - 说话人会自动变亮、稍微放大，另一位变暗。名牌显示角色名。这些默认就是开的，不用写。
 - 推荐打开 `lookAt: auto`：两个人会互相看着说话。
 - 背景：纯色最快、最省显存。用图片或 3D 房间也行，更慢，门槛更高。
@@ -234,6 +291,38 @@ curl -s -H "x-render-key: $K" $B/scenes/<id>/video.mp4 -o scene.mp4
 - 字幕：**没有**。`text` 不会烧进视频。要字幕，由阿罗娜这边后期烧。
 - 署名：**自动烧**在左下角（模型作者信息）。不用管，也关不掉。
 - 名牌（角色名）：有，在角色头顶或脚下。可以用 `nameplate` 关掉或改位置。
+
+5.1 加镜头切换和滤镜的版本：`examples/duo-dialogue-camera.json`
+  把背景换成 3D 房间，镜头自动对着说话的人，再加一层淡淡的蓝调滤镜。
+  本机 `/scenes/validate` 验证：200，177 帧，7.358 秒，5 个镜头关键帧（`switches: 5`），门槛 1902 MiB（房间的估算值，比纯色背景高）。
+  本机软渲染缩成 640×360、12 帧/秒（88 帧）出过片，约 154 秒（软渲染，不是 3090 的数字）。
+
+```json
+{
+  "schema": "arona-scene/1",
+  "canvas": { "orientation": "landscape", "fps": 24 },
+  "pre": 0.5, "post": 0.8,
+  "background": { "bg3d": "arona_room.glb" },
+  "camera": { "mode": "speaker", "view": "wide", "speaker": { "shot": { "zoom": 1.6, "lens": 1.6, "y": 0.05 }, "dur": 0.5, "lead": 0.15, "minShot": 0.8, "outro": "wide" } },
+  "filter": { "preset": "blue-night", "grade": 0.5, "bloom": 0.6, "dof": 0.5, "sparkle": 0 },
+  "lookAt": { "mode": "auto" },
+  "nameplate": { "enabled": true, "pos": "above" },
+  "actors": [
+    { "id": "arona", "name": "阿罗娜", "vrm": "arona_toon3c.vrm" },
+    { "id": "miku",  "name": "初音",   "vrm": "HatsuneMikuNT.vrm" }
+  ],
+  "timeline": [
+    { "speaker": "arona", "audio": "t_a1.wav", "text": "大家好，今天我们来聊聊这间教室。", "action": "nod" },
+    { "speaker": "miku",  "audio": "t_c1.wav", "gap": 0.35, "text": "好啊。先来介绍一下这边的布置。" },
+    { "speaker": "arona", "audio": "t_a2.wav", "gap": 0.35, "text": "窗边的位置视野最好。" },
+    { "speaker": "miku",  "audio": "t_d1.wav", "gap": 0.35, "text": "就聊到这里，下次见。" }
+  ]
+}
+```
+  - 开场是全景（两人都在），阿罗娜一开口镜头就过渡到她，换初音时过渡到初音，最后一句后退回全景。
+  - 滤镜只有夜景一个预设：这里把 `grade`、`bloom`、`dof` 调到 0.5 左右让它淡一点，`sparkle` 关掉。要完全明亮的早晨画面，就别写 `filter`。
+  - 名牌在头顶，每帧跟着头走。
+  - 用 3D 房间就要有房间素材和更高的显存：`/scenes/validate` 的 `vramGateMiB` 是门槛；3090 上够不够：**待验证**。
 
 多个片段怎么办：
 - 方案 A（推荐）：每个片段单独渲染，最后在客户端拼接。
@@ -270,9 +359,11 @@ QQ 群能发多大：**待验证**。先小批量试。
 - 帧数：最多 1800 帧（超了报 E_SCENE_DURATION）。降低 `fps` 或拆成两个请求。
 - 画布：像素不能超过 2.2e6，宽和高各在 64 到 2048。1280×720、1920×1080（约 207 万像素）可以；2048×1500 不行（E_SCENE_PIXELS）。越大越慢、越占显存。
 - 一次只能一个人说话。后一句不能在前一句结束前开始（没有抢话）。
-- 镜头固定。没有镜头切换、没有入场退场。
+- 镜头：只有 3D 房间里能切换、推拉、跟随（见 4.5）；纯色/图片背景是固定镜头。没有入场退场。
+  关键帧最多 100 个；`dur` 最多 10 秒；数值范围：`zoom` 0.2 到 5，`lens` 1 到 4，`pitch` ±60，`yaw` ±180，`x`、`y` ±2。
+  镜头数字是线性过渡，不走最短弧：`yaw` 从 170 到 -170 会扫过正面，要绕背后就用硬切。
 - 只支持 VRM 角色。
-- 没有字幕烧录，没有滤镜。
+- 没有字幕烧录。滤镜只有 `blue-night` 一个预设，名牌不被滤镜处理。
 - 显存门槛是**估算值**：由模型文件大小算出来的，误差在 0.6 倍到 1.5 倍之间，没有在 3090 实测过。
   3090 和别的服务共用显存。空闲显存不够会回 507。人越多、模型越大，门槛越高。
   例（估算）：两人 1373 MiB；三人 1612 MiB；四人含两个大模型 1992 MiB。
@@ -319,8 +410,22 @@ E_SCENE_LAYOUT_BOUNDS
   角色站出画面超过 15%，或同一层两个人重叠超过 40%。把 `layout.overrides.<id>` 的 `scale` 调小或 `cx` 拉开。
   宽身体的模型（大肥鱼）在紧凑站位里更挤，先调它。
 E_SCENE_ROOM
-  3D 房间、房间配置、镜头预设（`camera.view`）或走位锚点（`move[].at`）无效。
-  用 `GET /info` 的 `bg3d` 里列出的名字。不确定就先换成纯色背景。
+  3D 房间、房间配置、镜头预设（`camera.view`）或走位锚点（`move[].at`）无效；
+  或者在纯色/图片背景里用了镜头字段（镜头只在 3D 房间里有）。
+  用 `GET /info` 的 `bg3d` 里列出的名字。不确定就先换成纯色背景，并去掉镜头字段。
+E_SCENE_CAMERA_RANGE
+  镜头的数字不对：`camera.view`/关键帧里的 `x y zoom pitch yaw lens` 越界或不是数字（例如写成字符串 "2"）、
+  `lens` 不在 1 到 4、`dur` 不在 0 到 10、`ease` 不是 linear/in/out/inout、`follow.amount` 不在 0 到 1、`speaker` 的选项越界。
+  看 `path` 找到是哪一项，改成范围内的数字。
+E_SCENE_CAMERA_TIME
+  镜头关键帧的时间不对：两个关键帧 `t` 相同；上一个关键帧的 `dur` 还没走完，下一个就开始了（缩短 `dur` 或把下一个往后挪）；
+  `t` 不在 -10 到 120；或者同时写了 `viewTimeline` 和 `mode: "speaker"`（二选一）。
+E_SCENE_CAMERA_TARGET
+  `focus` 或 `follow` 写的不是角色 id；或者 `follow` 的角色没有 `move`（没有走位就没有东西可跟）；
+  或者关键帧里的 `follow` 只写了数字，但基础 `camera.follow` 没指明跟谁。
+E_SCENE_FILTER
+  `filter` 不对：预设名不是 `blue-night`、有不认识的字段、数值不在 0 到 2、数值是字符串（/scenes 比 /jobs 严：不接受 "1.5"）。
+  `path` 会指到具体字段（例如 `filter.bloom`）。
 E_SCENE_LINE_SPEAKER
   某句台词的 `speaker` 不是 `actors` 里的 id。检查拼写。
 E_SCENE_AUDIO_MISSING
@@ -395,8 +500,9 @@ E_SCENE_CREDIT_SKIPPED
 ---------------------------------------------------------------------
 
 - 尚未部署到 3090。`GET /info` 里有 `scenes` 字段，才算已上线。
-- 已验证（开发机，软渲染）：协议校验、12 个示例、真实渲染出片、故障注入（超时、页面文件缺失、ffmpeg 卡死、清理）、视频拼接。
-- 没验证（**待验证**）：3090 上的真实渲染速度和显存、3090 上是否已有 arona_room.glb 和 .vrma 动作文件、
+- 已验证（开发机，软渲染）：协议校验、17 个示例、真实渲染出片、故障注入（超时、页面文件缺失、ffmpeg 卡死、清理）、视频拼接；
+  镜头切换/特写/跟随和 blue-night 滤镜（平面和房间）各出过片、抽帧看过。
+- 没验证（**待验证**）：3090 上的真实渲染速度和显存（含滤镜、房间里的镜头）、3090 上是否已有 arona_room.glb 和 .vrma 动作文件、
   名牌中文字体在 3090 上是不是方块、署名条（drawtext）是否出现、QQ 群能发多大的视频。
 - 上线后的第一件事：跑一个 1 人、3 秒的最小场景，看一帧：名牌是不是正常中文，左下角有没有署名，有没有声音。
   然后再跑双人。
