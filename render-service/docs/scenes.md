@@ -161,6 +161,32 @@ actor id 不能叫 `auto` / `off` / `camera`**当且仅当**场景用了 `lookAt
 
 三人示例 `examples/trio-lookat.json`（阿罗娜 → 初音 `to`，初音回答阿罗娜（auto），大肥鱼 `to:"camera"`）、双人示例 `examples/duo-lookat.json`、走位叠加示例 `examples/duo-room-walk-lookat.json`。`/scenes/validate` 的回包带 `plan.lookAt`（每句解析后的对象与每个角色的注视变化时刻），便于对脚本。
 
+### 3.5 镜头移动（`camera.view` / `viewTimeline` / `focus` / `follow` / `mode:"speaker"`，可选字段，**仅房间**）
+
+**设计（先写后做，实现照此）**
+
+* 对齐 `/jobs`（`server.mjs` 的 `view` / `viewTimeline` / `follow` / `lens`，页面 `render.html` 每帧调 `room.frame()`）：同一套视角数字 `{x,y,zoom,pitch,yaw,lens}` 与范围，同一个房间命名视角（`<room>.bg.json` 的 `views`），`viewTimeline` 的缺省行为一样——**`dur` 省略 = 硬切**（最近一个 `t` 已过的关键帧生效，首个关键帧之前用 `camera` 的基础视角；没写 `view` 的关键帧 = 房间自己的相机，不是"沿用上一个"）。`/jobs` 没有过渡，所以 `dur` / `ease` 是 `/scenes` 的扩展。
+* **平面背景不支持**：平面布局的人物位置是按画布比例直接算的，背景图/纯色又是 CSS 层，镜头推拉会让它们互相错位；所以平面下所有镜头字段 → `E_SCENE_ROOM`（"镜头 / 视角只用于 bg3d 房间"）。`/jobs` 的平面单人镜头（`view` 数字）不受影响。
+* **无状态**：`frame(i)` 仍是 `t` 的纯函数，镜头也是（`scene-camera.mjs: cameraAt(cam,t)`，节点与页面共用，单测）：离散关键帧 + 过渡段（`smoothstep` 默认，`linear/in/out/inout` 可选），不用弹簧。过渡必须在下一个关键帧开始前到位（否则 `E_SCENE_CAMERA_TIME`）——镜头没有"上一帧到哪了"的记忆，被打断的过渡无法定义。数字按给定值线性插值，**不走最短弧**（yaw 170→-170 会扫过 0；要绕背后就硬切）。
+* **多人必须指明跟谁**：`/jobs` 的 `follow` 只有一个人。`/scenes` 里 `follow` 要写 actor id（`"arona"` 或 `{actor, amount}`，`amount` 0..1），且该 actor 必须有 `move`；关键帧里的 `follow` 可以是 actor id、`{actor, amount}`、数字/`true`（= 对 `camera.follow` 那个人的 `amount`，同 `/jobs`）、`false`/`null`（关）；省略则继承 `camera.follow`。语义同 `/jobs`：相机平移该角色自己走位位移的 `amount` 倍（只在地面 x/z，不跟 y），人物走远时画面里的人保持原位。
+* **`focus`（`/scenes` 特有，多人便利）**：写 actor id，相机整体平移"该角色离房间站位点的位移"，于是房间命名视角（`half`/`bust`/`face`，对站位点调好的）框的就是**这个人**——两人站在 ±0.8 m 处时，`face` 默认只会框到两人中间的墙。`focus` 不改 `zoom/lens/pitch/yaw` 的含义，`view.x/y` 仍是之后的镜头平移微调。角色走动时 `focus` 一直跟（位移含走位），所以只想"一直拍着某人"用 `focus` 即可；`follow` 用在"保持开场构图、人走远了镜头陪着走"，二者可叠加但会重复计走位，通常选一个。
+* **`camera.mode:"speaker"`（已做，默认关）**：按 `timeline` 自动写关键帧——换说话人时在句首前 `lead`（默认 0.15 s）开始过渡到 `focus: 该说话人`，镜头 `shot`（房间视角名或数字，默认 `{zoom:1, lens:2}`，可用 `lens` 覆盖）；同一个人连续说不重复切；**会持续不足 `minShot`（0.8 s）的短插话不切过去**（画面留在上一位）；`outro:"wide"` 最后一句后 0.5 s 回基础视角，`"hold"`（默认）停在最后一位。生成的关键帧会出现在 `/scenes/validate` 的 `plan.camera.keys`（带 `auto:true`），与手写 `viewTimeline` 互斥（`E_SCENE_CAMERA_TIME`）。**取舍**：这是"按谁在说话"的规则镜头，不看内容、不做反应镜头；要精确导演请手写 `viewTimeline`。
+* **名牌**：房间/走位场景的名牌本来就每帧按当前相机投影（`followPlate`），镜头动了自然跟；没有镜头移动时代码路径与行为不变（旧脚本逐位对拍）。**`lookAt` 的 `to:"camera"`** 看的是 **t 时刻**的相机位置（页面用同一个纯函数重算过去几帧的相机，所以头对移动镜头也有 `trackMs` 的反应延迟）。
+
+字段（都在 `camera` 下，缺省 = 以前的行为）：
+
+| 路径 | 类型/范围 | 说明 |
+|---|---|---|
+| `camera.view` | 房间视角名，或 `{x,y,zoom,pitch,yaw,lens}`（x/y −2..2，zoom 0.2..5，pitch ±60，yaw ±180，lens 1..4；缺省取默认） | 基础视角（首个关键帧之前）。数字对象是 `/scenes` 新增（以前只能写名字）。**没有 `gaze`**（`/jobs` 的 gaze 是"角色头眼跟镜头"，这里用 `lookAt` + `to:"camera"`）；写了 → `E_SCENE_SCHEMA` |
+| `camera.lens` | 1..4 | 基础视角的长焦倍数，盖过 `view` 自带的 lens。关键帧**不继承**它（每个关键帧各自解析，同 `/jobs`）|
+| `camera.focus` | actor id | 基础就框着这个人 |
+| `camera.follow` | actor id 或 `{actor, amount?}` | 基础跟随 |
+| `camera.viewTimeline[]` | ≤100 条 `{t, view?, lens?, focus?, follow?, dur?, ease?}` | `t` −10..120（同 `move`，相对音频起点），按 t 排序，**时间不能相同**；`dur` 0..10 s（缺省 0 = 硬切）；`ease` `linear/in/out/inout`（缺省 `inout` = smoothstep）；`focus`/`follow` 省略继承基础，`null`/`false` 关 |
+| `camera.mode` | `fixed`（缺省）/ `speaker` | 见上 |
+| `camera.speaker` | `{shot?, lens?, dur?, ease?, lead?, minShot?, outro?}` | 仅 `mode:"speaker"`；`dur` 0..3（0.5）、`lead` 0..2（0.15）、`minShot` 0..10（0.8）、`outro` `hold`/`wide` |
+
+`/scenes/validate` 的回包带 `plan.camera`（有镜头移动时）：`{mode, dynamic, base, keys:[{t, cut|dur+ease, view, focus?, follow?, auto?}], switches, cuts, transitions}`，`switches` = 关键帧（画面切换）总数。`/info.scenes.camera` 列出能力与范围。
+
 ## 4. 错误码
 
 回包：HTTP 状态 + `{"error","code","path","errors":[{code,path,message}…],"warnings":[…]}`；`errors` 列出**所有**发现的问题，`code/path` 是第一个。

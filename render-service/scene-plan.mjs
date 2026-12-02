@@ -4,6 +4,7 @@ import { SCENE_SCHEMA, FACES, LAYOUTS, layoutNames, orientationOf, resolveLayout
   HIGHLIGHT_DEFAULTS, NAMEPLATE_DEFAULTS } from './scene-core.mjs';
 
 import { roomView, VIEW_DEFAULTS } from './bg3d-config.mjs';
+import { CAMERA_VIEW_KEYS, CAMERA_VIEW_RANGES, CAMERA_DEFAULTS, CAMERA_EASES, CAMERA_LIMITS, SPEAKER_DEFAULTS, SPEAKER_RANGES, SPEAKER_KEYS, makeState, speakerKeys, isDynamic } from './scene-camera.mjs';
 import { LOOKAT_DEFAULTS, LOOKAT_RANGES, LOOKAT_KEYS, LOOKAT_RESERVED, lineTarget, buildLookSegments, lookFrame } from './scene-look.mjs';
 
 export const SCENE_LIMITS = { maxActors: 4, maxLines: 60, maxFrames: 1800, maxPixels: 2.2e6, defaultGap: 0.3, resetAfter: 0.25 };
@@ -177,17 +178,84 @@ export function validateScene(body, ctx) {
       nameplate.fontSize = num(n.fontSize, nameplate.fontSize, 0.01, 0.1, 'nameplate.fontSize');
       nameplate.opacity = num(n.opacity, nameplate.opacity, 0, 1, 'nameplate.opacity'); nameplate.activeOpacity = num(n.activeOpacity, nameplate.activeOpacity, 0, 1, 'nameplate.activeOpacity'); }
   }
-  let view = VIEW_DEFAULTS;
+  // ---- camera: one fixed view of the room (camera.view), or a camera that moves (viewTimeline / focus / follow / mode "speaker"); rooms only ----
+  let view = VIEW_DEFAULTS, camera = null, cameraMode = 'fixed', speakerRaw = null;
+  const NEED_ROOM = 'the camera views and moves are for a bg3d room (a flat layout has one fixed camera): give background.bg3d';
   if (body.camera !== undefined) {
     const c = body.camera;
     if (!isObj(c)) err('E_SCENE_SCHEMA', 'camera', 'camera must be an object');
     else {
-      keysOk(c, ['mode', 'view'], 'camera');
-      if (c.mode !== undefined && c.mode !== 'fixed') err('E_SCENE_SCHEMA', 'camera.mode', 'only camera.mode "fixed" is supported');
-      if (c.view !== undefined) {
-        if (!background.bg3d || typeof c.view !== 'string') err('E_SCENE_ROOM', 'camera.view', 'view must name a preset of the bg3d room');
-        else { try { view = roomView(c.view, background.config.views, background.bg3d); } catch (e) { err('E_SCENE_ROOM', 'camera.view', e.message); } }
+      keysOk(c, ['mode', 'view', 'lens', 'focus', 'follow', 'viewTimeline', 'speaker'], 'camera');
+      if (c.mode !== undefined && c.mode !== 'fixed' && c.mode !== 'speaker') err('E_SCENE_SCHEMA', 'camera.mode', 'camera.mode must be "fixed" or "speaker"');
+      else if (c.mode === 'speaker') cameraMode = 'speaker';
+      const cn = (v, d, lo, hi, path) => num(v, d, lo, hi, path, 'E_SCENE_CAMERA_RANGE');
+      // a view: a room preset name, or {x,y,zoom,pitch,yaw,lens} (the ranges of /jobs view); returns the numbers it names (a preset names all of them)
+      const readView = (v, path) => {
+        if (typeof v === 'string') {
+          if (!background.bg3d) { err('E_SCENE_ROOM', path, 'view must name a preset of the bg3d room'); return null; }
+          try { const rv = roomView(v, background.config.views, background.bg3d); return { rv, nums: Object.fromEntries(CAMERA_VIEW_KEYS.map((k) => [k, rv[k]])) }; } catch (e) { err('E_SCENE_ROOM', path, e.message); return null; }
+        }
+        if (!isObj(v)) { err('E_SCENE_SCHEMA', path, 'view must be a room view name or an object {x, y, zoom, pitch, yaw, lens}'); return null; }
+        if (!background.bg3d) { err('E_SCENE_ROOM', path, NEED_ROOM); return null; }
+        if (!keysOk(v, CAMERA_VIEW_KEYS, path)) return null;
+        const nums = {};
+        for (const k of CAMERA_VIEW_KEYS) if (v[k] !== undefined) nums[k] = cn(v[k], CAMERA_DEFAULTS[k], ...CAMERA_VIEW_RANGES[k], `${path}.${k}`);
+        return { rv: { ...VIEW_DEFAULTS, ...nums }, nums };
+      };
+      const actorRef = (id, path, what) => { if (typeof id !== 'string' || !byId.has(id)) { err('E_SCENE_CAMERA_TARGET', path, `${what} "${id}" is not an actor id (have: ${[...byId.keys()].join(', ')})`); return null; } return id; };
+      const followOf = (f, baseFollow, path) => {   // string = that actor, whole; {actor, amount?}; in a key also a number / bool = the share (of the camera's own follow actor) as in /jobs; false / null = off
+        if (f === undefined) return baseFollow;
+        if (f === null || f === false) return null;
+        let actor, amount = 1;
+        if (typeof f === 'string') actor = f;
+        else if (typeof f === 'number' || f === true) { if (!baseFollow) { err('E_SCENE_CAMERA_TARGET', path, 'a number/true follow needs camera.follow to say whom to follow (give an actor id or {actor, amount})'); return null; } actor = baseFollow.actor; amount = f === true ? 1 : cn(f, 1, 0, 1, path); }
+        else if (isObj(f)) { if (!keysOk(f, ['actor', 'amount'], path)) return null; actor = f.actor; if (f.amount !== undefined) amount = cn(f.amount, 1, 0, 1, `${path}.amount`); }
+        else { err('E_SCENE_SCHEMA', path, 'follow must be an actor id or {actor, amount}'); return null; }
+        if (actorRef(actor, f !== null && typeof f === 'object' ? `${path}.actor` : path, 'follow') === null) return null;
+        if (!byId.get(actor).move.length) { err('E_SCENE_CAMERA_TARGET', path, `follow needs actor "${actor}" to have a move (the camera follows the actor's walk; nothing to follow)`); return null; }
+        return { actor, amount };
+      };
+      const focusOf = (f, baseFocus, path) => (f === undefined ? baseFocus : f === null || f === false ? null : actorRef(f, path, 'focus'));
+      // the base shot
+      let bv = null;
+      if (c.view !== undefined) { bv = readView(c.view, 'camera.view'); if (bv) view = bv.rv; }
+      const lens = c.lens === undefined ? undefined : cn(c.lens, 1, ...CAMERA_VIEW_RANGES.lens, 'camera.lens');
+      if (c.lens !== undefined && !background.bg3d) err('E_SCENE_ROOM', 'camera.lens', NEED_ROOM);
+      if (lens !== undefined) view = { ...view, lens };
+      const hasMove = c.focus !== undefined || c.follow !== undefined || c.viewTimeline !== undefined || cameraMode === 'speaker';
+      if (hasMove && !background.bg3d) err('E_SCENE_ROOM', 'camera', NEED_ROOM);
+      const baseFocus = c.focus === undefined ? null : focusOf(c.focus, null, 'camera.focus'), baseFollow = followOf(c.follow, null, 'camera.follow');
+      const base = makeState({ ...(bv?.nums || {}), ...(lens !== undefined ? { lens } : {}), focus: baseFocus, follow: baseFollow });
+      // keys
+      const keys = [];
+      if (c.viewTimeline !== undefined) {
+        if (cameraMode === 'speaker') err('E_SCENE_CAMERA_TIME', 'camera.viewTimeline', 'give a viewTimeline or camera.mode "speaker" (which writes the keys itself), not both');
+        else if (!Array.isArray(c.viewTimeline) || c.viewTimeline.length > CAMERA_LIMITS.maxKeys) err('E_SCENE_SCHEMA', 'camera.viewTimeline', `viewTimeline must be an array of at most ${CAMERA_LIMITS.maxKeys} keys [{t, view?, lens?, focus?, follow?, dur?, ease?}]`);
+        else c.viewTimeline.forEach((k, i) => {
+          const p = `camera.viewTimeline[${i}]`;
+          if (!isObj(k)) { err('E_SCENE_SCHEMA', p, 'viewTimeline key must be an object'); return; }
+          keysOk(k, ['t', 'view', 'lens', 'focus', 'follow', 'dur', 'ease'], p);
+          const t = num(k.t, 0, -10, 120, `${p}.t`, 'E_SCENE_CAMERA_TIME');
+          // no view = the room's own camera (as /jobs); lens/focus/follow say the rest
+          const kv = k.view === undefined ? null : readView(k.view, `${p}.view`);
+          const klens = k.lens === undefined ? undefined : cn(k.lens, 1, ...CAMERA_VIEW_RANGES.lens, `${p}.lens`);
+          const dur = k.dur === undefined ? 0 : cn(k.dur, 0, 0, CAMERA_LIMITS.maxDur, `${p}.dur`);
+          if (k.ease !== undefined && !CAMERA_EASES.includes(k.ease)) err('E_SCENE_CAMERA_RANGE', `${p}.ease`, `ease must be one of ${CAMERA_EASES.join(', ')}`);
+          keys.push({ ...makeState({ ...(kv?.nums || {}), ...(klens !== undefined ? { lens: klens } : {}), focus: focusOf(k.focus, baseFocus, `${p}.focus`), follow: followOf(k.follow, baseFollow, `${p}.follow`) }),
+            t, dur, ease: CAMERA_EASES.includes(k.ease) ? k.ease : SPEAKER_DEFAULTS.ease });
+        });
+        keys.sort((a, b) => a.t - b.t);
+        keys.forEach((k, i) => {
+          const n = keys[i + 1];
+          if (n && n.t - k.t < 1e-9) err('E_SCENE_CAMERA_TIME', 'camera.viewTimeline', `key times must be unique (two keys at t=${k.t})`);
+          else if (n && k.t + k.dur > n.t + 1e-9) err('E_SCENE_CAMERA_TIME', 'camera.viewTimeline', `the key at t=${k.t} takes ${k.dur} s to arrive but the next key starts at t=${n.t}: shorten dur or move the next key (a transition cannot be cut short: the camera has no memory of where it had got to)`);
+        });
       }
+      if (cameraMode === 'speaker') {
+        speakerRaw = c.speaker === undefined ? {} : c.speaker;
+        if (!isObj(speakerRaw)) { err('E_SCENE_SCHEMA', 'camera.speaker', 'camera.speaker must be an object {shot, lens, dur, ease, lead, minShot, outro}'); speakerRaw = {}; }
+      } else if (c.speaker !== undefined) err('E_SCENE_SCHEMA', 'camera.speaker', 'camera.speaker belongs to camera.mode "speaker"');
+      camera = { base, keys };
     }
   }
 
@@ -289,13 +357,32 @@ export function validateScene(body, ctx) {
   if (frames > L.maxFrames) err('E_SCENE_DURATION', 'timeline', `too many frames (${frames} > ${L.maxFrames}): ${videoSec.toFixed(1)} s at ${canvas.fps} fps; split the scene or lower fps`);
   bail();
 
+  // camera.mode "speaker": the close-ups are keys like any other, written from the resolved timeline (so /scenes/validate shows them)
+  if (cameraMode === 'speaker') {
+    const sp = speakerRaw, so = {};
+    keysOk(sp, SPEAKER_KEYS, 'camera.speaker');
+    for (const [k, [lo, hi]] of Object.entries(SPEAKER_RANGES)) if (sp[k] !== undefined) so[k] = num(sp[k], SPEAKER_DEFAULTS[k], lo, hi, `camera.speaker.${k}`, 'E_SCENE_CAMERA_RANGE');
+    if (sp.lens !== undefined) so.lens = num(sp.lens, 1, ...CAMERA_VIEW_RANGES.lens, 'camera.speaker.lens', 'E_SCENE_CAMERA_RANGE');
+    if (sp.ease !== undefined) { if (!CAMERA_EASES.includes(sp.ease)) err('E_SCENE_CAMERA_RANGE', 'camera.speaker.ease', `ease must be one of ${CAMERA_EASES.join(', ')}`); else so.ease = sp.ease; }
+    if (sp.outro !== undefined) { if (sp.outro !== 'hold' && sp.outro !== 'wide') err('E_SCENE_CAMERA_RANGE', 'camera.speaker.outro', 'outro must be "hold" (stay on the last speaker) or "wide" (back to the base view)'); else so.outro = sp.outro; }
+    let shot = { zoom: 1, lens: 2 };
+    if (sp.shot !== undefined) {
+      if (typeof sp.shot === 'string') { try { const rv = roomView(sp.shot, background.config.views, background.bg3d); shot = Object.fromEntries(CAMERA_VIEW_KEYS.map((k) => [k, rv[k]])); } catch (e) { err('E_SCENE_ROOM', 'camera.speaker.shot', e.message); } }
+      else if (isObj(sp.shot) && keysOk(sp.shot, CAMERA_VIEW_KEYS, 'camera.speaker.shot')) { shot = {}; for (const k of CAMERA_VIEW_KEYS) if (sp.shot[k] !== undefined) shot[k] = num(sp.shot[k], CAMERA_DEFAULTS[k], ...CAMERA_VIEW_RANGES[k], `camera.speaker.shot.${k}`, 'E_SCENE_CAMERA_RANGE'); }
+      else if (!isObj(sp.shot)) err('E_SCENE_SCHEMA', 'camera.speaker.shot', 'shot must be a room view name or {x, y, zoom, pitch, yaw, lens}');
+    }
+    bail();
+    camera.keys = speakerKeys(lines.map((l) => ({ speaker: l.speaker, start: l.start, end: l.end })), camera.base, { ...so, shot });
+  }
+  bail();
+
   const speakersWithLines = new Set(lines.map((l) => l.speaker));
   for (const a of actors) if (!speakersWithLines.has(a.id)) warn('E_SCENE_ACTOR_SILENT', `actors.${a.id}`, `actor "${a.id}" has no lines (no speech track)`);
   const scene = {
     schema: SCENE_SCHEMA, canvas: { ...canvas, orientation }, pre, post, gain, background, layout: { template: tpl, orientation },
     actors: actors.map((a) => ({ id: a.id, name: a.name, vrm: a.vrm, idle: a.idle, expr: a.expr, place: place[a.id], ...(lookOf.has(a.id) && { look: lookOf.get(a.id) }), ...(a.move.length && { move: a.move }), ...(a.animations.length && { animations: a.animations }), ...(a.actions.length && { actions: a.actions }) })),
     timeline: lines.map((l) => ({ id: l.id, speaker: l.speaker, audio: l.audio, text: l.text, start: l.start, end: l.end, dur: l.dur, rate: l.rate, expr: l.expr, action: l.action, ...(l.to && { to: l.to }) })),
-    highlight, nameplate, ...(background.bg3d && { view }), speechDur, frames, videoSec: +videoSec.toFixed(3),
+    highlight, nameplate, ...(background.bg3d && { view }), ...(camera && isDynamic(camera) && { camera: { mode: cameraMode, base: camera.base, keys: camera.keys } }), speechDur, frames, videoSec: +videoSec.toFixed(3),
   };
   return { scene, warnings };
 }

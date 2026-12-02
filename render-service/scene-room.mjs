@@ -25,6 +25,9 @@ export async function mountSceneRoom(spec, scene, camera, renderer, aspect, gaug
   }
   return {
     info: room.info, facing: facingY, units: unitsPerMeter,
+    // the room's camera for a view {x, y, zoom, pitch, yaw, lens} (what /jobs does every frame); any camera object, so a scratch one answers "where was it at t"
+    view(cam, v) { room.frame(cam, rig, aspect, v, { x: 0, y: 0, s: 1 }); },
+    roomConfig: () => owner.roomConfig(),
     fit(actor, front) {
       const st = room.cfg.stand;
       const scale = unitsPerMeter * st.characterScale * (st.characterHeightM === null ? 1 : st.characterHeightM / actor.gauge.height) * actor.place.scale;

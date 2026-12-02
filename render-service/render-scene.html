@@ -18,6 +18,7 @@ import { VrmBody } from '/dist-multi/vrm.js'
 import { placeActor, highlightAt, plateAnchor, lerp, lerpHex, CAMERA, FACE_YAW_DEG } from '/scene-core.mjs'
 import { resolveMove, moveAt } from '/scene-motion.mjs'
 import { actorClips, animationLoader } from '/scene-clips.mjs'
+import { cameraAt } from '/scene-camera.mjs'
 import { D2R, dirAngles, lookAngles, boneShares, eyeTurn } from '/scene-look.mjs'
 const q=new URLSearchParams(location.search), W=+q.get('w'), H=+q.get('h');
 const canvas=document.getElementById('stage'); canvas.width=W; canvas.height=H; canvas.style.width=W+'px'; canvas.style.height=H+'px';
@@ -25,7 +26,7 @@ if(q.get('bg')) document.body.style.backgroundImage=`url(${q.get('bg')})`; else 
 window.sceneReady=false; window.err=null;
 const NOOP_RENDERER={render(){},setSize(){},setClearColor(){},dispose(){},info:{memory:{},render:{}}};
 const COLOR_PROPS=['color','shadeColorFactor','emissive','matcapFactor'];
-let R=null, scene=null, camera=null, S=null, room=null; const actors=new Map(); let order=[];
+let R=null, scene=null, camera=null, S=null, room=null, camSpec=null, scratchCam=null; const actors=new Map(); let order=[];
 function collectMaterials(root){
   const seen=new Set(), out=[];
   root.traverse(o=>{ if(!o.isMesh) return; for(const m of (Array.isArray(o.material)?o.material:[o.material])){ if(!m||seen.has(m)) continue; seen.add(m);
@@ -59,14 +60,14 @@ function rawToward(a,id,at){
   if(id==null) return null;
   const b=id==='camera'?null:actors.get(id); if(id!=='camera'&&!b?.eyeRest) return null;
   if(at==null){ if(b) _t.copy(b.eyeRest).applyMatrix4(b.group.matrixWorld); else _t.copy(camera.position); _inv.copy(a.group.matrixWorld).invert() }
-  else{ if(b) _t.copy(b.eyeRest).applyMatrix4(matAt(b,at,_mb)); else _t.copy(camera.position); _inv.copy(matAt(a,at,_ma)).invert() }
+  else{ if(b) _t.copy(b.eyeRest).applyMatrix4(matAt(b,at,_mb)); else _t.copy(camPosAt(at)); _inv.copy(matAt(a,at,_ma)).invert() }
   _p.copy(_t).applyMatrix4(_inv).sub(a.eyeRest); return dirAngles([_p.x,_p.y,_p.z]);
 }
 // The turn for this frame. When the actor or its target is walking / turning, the geometry is averaged over the last trackMs (TRACK_N samples, each from the
 // Groups' poses at that time — poseAt is a pure function of t): the head follows a moving target with a reaction lag and its speed stays bounded, with no
 // state carried from frame to frame (frames still render in any order). Standing figures take the single current sample, so nothing changes for them.
 function computeLook(a,lk,t){
-  const P=a.look, W=P.trackMs/1000, moving=[a.id,lk.to,lk.from].some(id=>id&&id!=='camera'&&actors.get(id)?.moves.length);
+  const P=a.look, W=P.trackMs/1000, moving=[a.id,lk.to,lk.from].some(id=>id&&id!=='camera'&&actors.get(id)?.moves.length)||(!!camSpec&&(lk.to==='camera'||lk.from==='camera'));
   if(!(W>0)||!moving) return lookAngles(rawToward(a,lk.from),rawToward(a,lk.to),lk.k,P);
   const sum={yaw:0,pitch:0,eyeYaw:0,eyePitch:0};
   for(let j=0;j<TRACK_N;j++){ const at=t-W*j/(TRACK_N-1), r=lookAngles(rawToward(a,lk.from,at),rawToward(a,lk.to,at),lk.k,P); for(const k in sum) sum[k]+=r[k]/TRACK_N }
@@ -83,6 +84,20 @@ function applyLook(a){
   if(la&&R&&w>0) la.yaw=Math.max(-R.inMax,Math.min(R.inMax,la.yaw+EYE_YAW_SIGN*eyeTurn(L.eyeYaw,w,R.real)*R.inMax/R.real));
 }
 function eyeMapOf(vrm){ const m=vrm.lookAt?.applier?.rangeMapHorizontalOuter; if(!vrm.lookAt) return null; const inMax=m?.inputMaxValue>0?m.inputMaxValue:90, real=m?.outputScale>0?Math.min(m.outputScale,30):10; return {inMax,real} }
+// ---- camera over time (arona-scene/1 camera.viewTimeline / focus / follow / mode "speaker"; rooms only) ----
+// The plan is scene-camera.mjs (pure: the view numbers at t plus which actors' displacements to add, with weights). Here: the room's own frame() for the numbers
+// (what /jobs calls every frame), then the camera is moved sideways by those displacements. focus = how far the actor stands from the room's stand point (slot, walk),
+// follow = how far it has walked from where it started (/jobs follow). Both are poseAt() of an actor, a pure function of t, so the camera has no state either: frame
+// order does not matter, and "where was the camera at t-0.2" (look-at to:"camera" while the camera moves) is answered the same way. Without spec.camera none of this runs.
+const _co=new THREE.Vector3(), _cp=new THREE.Vector3();
+function camOffsetAt(ops,t,out){
+  out.set(0,0,0);
+  for(const o of ops){ const a=actors.get(o.actor); if(!a) continue; const p=poseAt(a,t,a.hNow), ref=o.kind==='focus'?room.info.stand:[a.roomFit.origin.x,0,a.roomFit.origin.z];
+    out.x+=o.k*(p.x-ref[0]); out.z+=o.k*(p.z-ref[2]) }
+  return out;
+}
+function placeCamera(cam,t){ const c=cameraAt(camSpec,t); room.view(cam,c); camOffsetAt(c.ops,t,_co); cam.position.add(_co); cam.updateMatrixWorld(true); return c }
+function camPosAt(t){ if(!camSpec||t==null) return camera.position; scratchCam=scratchCam||new THREE.PerspectiveCamera(); placeCamera(scratchCam,t); return _cp.copy(scratchCam.position) }
 window.initScene=async(spec)=>{
   S=spec;
   R=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,premultipliedAlpha:true,preserveDrawingBuffer:true});
@@ -114,6 +129,7 @@ window.initScene=async(spec)=>{
     const front=Math.max(...order.map(a=>a.place.z));
     for(const a of order) a.roomFit=room.fit(a,front);
   }
+  camSpec=spec.camera||null; if(camSpec&&!room) throw new Error('camera moves need a room');
   for(const a of order){
     a.mats=collectMaterials(a.vrm.scene);
     a.moves=resolveMove(a.moves,a.roomFit?.origin,room?.facing??0,room?.units??1,a.face);
@@ -177,9 +193,11 @@ window.stepScene=(frame)=>{
   const t=frame.t??0, list=[];
   for(const a of order){ const f=frame.actors[a.id]||{mouth:0,hl:0}; if(f.expr!==undefined) a.player.setExpressions(f.expr); list.push([a,f]) }
   place(list,t);
+  const cam=camSpec?placeCamera(camera,t):null;   // after place(): focus / follow read the actors' poses; before look-at and the plates, which read the camera
   if(list.some(([a,f])=>a.look&&f.look)){ for(const [a] of list) a.group.updateMatrixWorld(true) }   // the targets' eyes are read from the matrices place() just set
   for(const [a,f] of list) a.lookNow=a.look&&f.look?computeLook(a,f.look,t):null;
   const applied={};
+  if(cam&&S.debugMotion) applied.__camera={position:camera.position.toArray(),fov:camera.fov,view:{x:cam.x,y:cam.y,zoom:cam.zoom,pitch:cam.pitch,yaw:cam.yaw,lens:cam.lens},ops:cam.ops};
   for(const [a,f] of list){
     const bodyClip=a.clips?.activeBody(t)??false;
     for(const n of (bodyClip?[]:(f.acts||[]))){ a.player.act(n) }

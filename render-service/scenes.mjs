@@ -5,6 +5,7 @@ import fs from 'node:fs'; import crypto from 'node:crypto'; import { execFile } 
 import { validateScene, buildFramePlan, estimate, SceneValidationError, httpStatusFor, SCENE_LIMITS, CANVAS_PRESETS } from './scene-plan.mjs';
 import { wavInfo, buildTracks, writeWav } from './audio-mix.mjs';
 import { layoutNames, LAYOUTS, SCENE_SCHEMA } from './scene-core.mjs';
+import { cameraSummary, CAMERA_VIEW_RANGES, CAMERA_EASES, CAMERA_LIMITS, SPEAKER_DEFAULTS, SPEAKER_RANGES } from './scene-camera.mjs';
 import { LOOKAT_DEFAULTS, LOOKAT_RANGES, LOOKAT_RESERVED, buildLookSegments, lineTargets } from './scene-look.mjs';
 import { estimateCached, sceneVramMiB } from './vram-estimate.mjs';
 
@@ -59,7 +60,11 @@ export function createScenes(d) {
   function info() {
     return { schema: SCENE_SCHEMA, enabled: true, backends: ['vrm'], maxActors, maxLines: SCENE_LIMITS.maxLines, maxFrames: MAX_FRAMES, maxPixels: MAX_PIXELS,
       layouts: Object.fromEntries(layoutNames().map((n) => [n, { slots: { landscape: LAYOUTS[n].landscape.length, portrait: LAYOUTS[n].portrait.length }, doc: LAYOUTS[n].doc }])),
-      canvasPresets: CANVAS_PRESETS, overlap: 'unsupported', camera: ['fixed'], backgrounds: ['color', 'image', 'bg3d'], actorCues: ['move', 'actions', 'animations', 'lookAt'],
+      canvasPresets: CANVAS_PRESETS, overlap: 'unsupported',
+      camera: { modes: ['fixed', 'speaker'], roomOnly: 'every camera view / move needs background.bg3d; a flat layout has one fixed camera', view: 'a room view name (<room>.bg.json views) or {x,y,zoom,pitch,yaw,lens}',
+        ranges: Object.fromEntries(Object.entries(CAMERA_VIEW_RANGES).map(([k, [lo, hi]]) => [k, { min: lo, max: hi }])), viewTimeline: { maxKeys: CAMERA_LIMITS.maxKeys, keys: ['t', 'view', 'lens', 'focus', 'follow', 'dur', 'ease'], default: 'dur 0 = a cut (as /jobs viewTimeline)', maxDurSec: CAMERA_LIMITS.maxDur, eases: CAMERA_EASES, defaultEase: 'inout' },
+        focus: 'actor id: frame that actor the way the room views frame the stand point', follow: 'actor id or {actor, amount 0..1}: the camera goes along with the actor\'s move (as /jobs follow); the actor needs a move',
+        speaker: { defaults: SPEAKER_DEFAULTS, ranges: Object.fromEntries(Object.entries(SPEAKER_RANGES).map(([k, [lo, hi]]) => [k, { min: lo, max: hi }])), keys: ['shot', 'lens', 'dur', 'ease', 'lead', 'minShot', 'outro'], outro: ['hold', 'wide'] } }, backgrounds: ['color', 'image', 'bg3d'], actorCues: ['move', 'actions', 'animations', 'lookAt'],
       lookAt: { default: 'off (no lookAt block = the figures keep their own forward)', modes: ['auto', 'off', '<actor id>'], to: 'timeline[].to = an actor id or "camera"', reserved: LOOKAT_RESERVED, defaults: LOOKAT_DEFAULTS,
         ranges: Object.fromEntries(Object.entries(LOOKAT_RANGES).map(([k, [d, lo, hi]]) => [k, { default: d, min: lo, max: hi }])) }, quiet: quiet ? [quiet.text + ' CST'] : [],
       vram: { minMiB: MIN_VRAM_MIB, fixedMiB: FIXED, marginMiB: MARGIN, formula: 'gate = max(minMiB, fixedMiB + sum(model MiB of every actor, a repeated file counts again) + optional shared room MiB + marginMiB); model MiB from the VRM file (estimate, x0.6..x1.5)',
@@ -80,6 +85,7 @@ export function createScenes(d) {
     return { ...estimate(scene, { modelMiB, fixedMiB: FIXED + room }), ...(scene.background.bg3d && { bg3d: scene.background.bg3d, roomMiB: room }), vramGateMiB: gate,
       canvas: scene.canvas, layout: scene.layout, actors: scene.actors.map((a) => ({ id: a.id, vrm: a.vrm, place: a.place })),
       timeline: scene.timeline.map((l) => ({ id: l.id, speaker: l.speaker, start: +l.start.toFixed(3), end: +l.end.toFixed(3), ...(l.to && { to: l.to }) })), speechSec: +scene.speechDur.toFixed(3),
+      ...(scene.camera && { camera: cameraSummary(scene.camera, scene.camera.mode) }),
       ...(scene.actors.some((a) => a.look) && { lookAt: lookView(scene) }) };
   };
 
@@ -173,7 +179,7 @@ export function createScenes(d) {
       const spec = { firstT: plan.frame(0).t, debugMotion: !!env.SCENES_FRAMELOG,
         actors: sc.actors.map((a) => ({ id: a.id, name: a.name, url: `/assets/vrm/${a.vrm}`, idle: a.idle, place: a.place, move: a.move, animations: a.animations, look: a.look || null })),
         highlight: sc.highlight, nameplate: sc.nameplate,
-        ...(bg3d && { room: { url: `/assets/bg3d/${bg3d}`, config, view: sc.view } }) };
+        ...(bg3d && { room: { url: `/assets/bg3d/${bg3d}`, config, view: sc.view } }), ...(sc.camera && { camera: { base: sc.camera.base, keys: sc.camera.keys } }) };
       const init = await guard.race(withTimeout(page.evaluate((s) => window.initScene(s), spec), loadTimeoutMs, 'loading the scene')); guard.ready();
       job.renderer = await page.evaluate(() => window.renderer()); job.init = init;
       // 3. frames, with a clock for the whole loop and one for each frame (a hung page.evaluate must not hold the runner for ever)
