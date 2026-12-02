@@ -182,7 +182,7 @@ export function createScenes(d) {
       const spec = { firstT: plan.frame(0).t, debugMotion: !!env.SCENES_FRAMELOG,
         actors: sc.actors.map((a) => ({ id: a.id, name: a.name, url: `/assets/vrm/${a.vrm}`, idle: a.idle, place: a.place, move: a.move, animations: a.animations, look: a.look || null })),
         highlight: sc.highlight, nameplate: sc.nameplate, pre: sc.pre, ...(sc.filter && { filter: sc.filter }),
-        ...(bg3d && { room: { url: `/assets/bg3d/${bg3d}`, config, view: sc.view } }), ...(sc.camera && { camera: { base: sc.camera.base, keys: sc.camera.keys } }) };
+        ...(bg3d && { room: { url: `/assets/bg3d/${bg3d}`, config, view: sc.view } }), ...(sc.camera && { camera: { base: sc.camera.base, keys: sc.camera.keys, ...(sc.camera.focusHeight !== undefined && { focusHeight: sc.camera.focusHeight }) } }) };
       const init = await guard.race(withTimeout(page.evaluate((s) => window.initScene(s), spec), loadTimeoutMs, 'loading the scene')); guard.ready();
       job.renderer = await page.evaluate(() => window.renderer()); job.init = init;
       // 3. frames, with a clock for the whole loop and one for each frame (a hung page.evaluate must not hold the runner for ever)
