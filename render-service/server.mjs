@@ -359,7 +359,7 @@ function validate(b){
     filter:parseFilter(b.filter),
     width:Math.round(num(b.width,720,64,2048,'width')), height:Math.round(num(b.height,1280,64,2048,'height')), fps:num(b.fps,24,1,30,'fps'),
     amb:num(b.amb,0,0,3,'amb'), dir:b.dir===undefined?null:num(b.dir,Math.PI,0,10,'dir'), gain:num(b.gain,0.65,0,1,'gain'),
-    pre:num(b.pre,0.6,0,10,'pre'), post:num(b.post,1,0,10,'post'), duration:num(b.duration,0,0,60,'duration'), idle:b.idle!==false,
+    pre:num(b.pre,0.6,0,10,'pre'), warm:num(b.warm,1.5,0,10,'warm'), post:num(b.post,1,0,10,'post'), duration:num(b.duration,0,0,60,'duration'), idle:b.idle!==false,
     view:(()=>{ const v=typeof b.view==='string'?presetView(b.view):b.view; const o=v||{}; return {x:num(o.x,0,-2,2,'view.x'),y:num(o.y,0,-2,2,'view.y'),zoom:num(o.zoom,1,0.2,5,'view.zoom'),pitch:num(o.pitch,0,-60,60,'view.pitch'),yaw:num(o.yaw,0,-180,180,'view.yaw'),gaze:num(o.gaze,1,0,1,'view.gaze'),lens:num(o.lens,1,1,4,'view.lens')} })(),
     // Camera cuts over time: [{t, view}] — view is a preset alias or a
     // {x,y,zoom,pitch} object, same as `view`. The latest entry whose t has
@@ -462,6 +462,9 @@ async function runJob(job){
       for(const a of p.actions) if(!mids.includes(a.name)) throw new Error(`unknown live2d motion "${a.name}" (have: ${mids.join(', ')})`);
       if(p.motion){ const ok=await page.evaluate(n=>window.startMotion(n,1),p.motion); if(!ok) throw new Error(`cannot start live2d motion "${p.motion}"`) }
     }
+    // Spring-bone warm-up: the cloth/hair start from a bind pose that differs from the posed one and take ~1 s to settle.
+    // Run draw() with the clock held at frame 0 (no screenshot, curT unchanged) so the first captured frame is already at rest.
+    if(!isL2d&&p.warm>0) await page.evaluate(([n,dt])=>window.warmup?window.warmup(n,dt):0,[Math.round(p.warm*p.fps),1/p.fps]).catch(()=>0);
     const t0=Date.now(); let ki=-1, ai=0;
     for(let i=0;i<frames;i++){
       const t=i/p.fps-p.pre;
