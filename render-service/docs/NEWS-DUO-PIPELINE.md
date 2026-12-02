@@ -28,7 +28,7 @@
   - 阿罗娜 19 个（含 happy / smile / smileEyes / shy / surprised / sad / angry / relaxed / cry / sweat …）。
   - 普拉娜只有 5 个：`smile / happy / angry / sad / relaxed`。**没有 blush**。写了不存在的表情会被整条拒绝。
 - 全身动画（`anim.file`）：`GET /info` → `animations` 的文件名（如 `greeting.vrma`、`joy.vrma`、`approval.vrma`、`amusement.vrma` …，附时长）。只用 `layer:"upper"`（上半身，说话时不影响站位）。
-- 滤镜：`/scenes` 只有 `blue-night`。晚间新闻用，早间不写。
+- 滤镜：`/scenes` 只有 `blue-night`。**早间、晚间都用**（duo 2026-12-02 要求；我之前写成「早间不写」是错的）。
 - 目前的语言：台词语言由 duo 定（日语声线 `arona_jp / plana_jp`，或 qwen 克隆音）。**把语言写进提示词，hydrogen 才不会混语。**
 
 ## 2. 总流程（一步一步，每步写明失败怎么办）
@@ -45,7 +45,7 @@
 ### 步骤 2：拼提示词
 - 把 `docs/hydrogen-news-prompt.md` 里「系统提示词」整段原样放进 system，把下面这些填进「变量」：
   `{{DATE}}` `{{EDITION}}`（早间/晚间）`{{CANVAS}}`（portrait/landscape）`{{LANGUAGE}}` `{{TARGET_SECONDS}}`（默认 60–90）
-  `{{LINES_HINT}}`（目标秒数÷4）`{{FILTER}}`（早间 null，晚间 "blue-night"）`{{MATERIAL}}`（步骤 1 的素材）
+  `{{LINES_HINT}}`（目标秒数÷4）`{{FILTER}}`（早间、晚间都写 `"blue-night"`）`{{MATERIAL}}`（步骤 1 的素材）
   `{{EXPRESSIONS_ARONA}}` `{{EXPRESSIONS_PLANA}}` `{{ACTIONS_ARONA}}` `{{ACTIONS_PLANA}}`（两个角色的表情和动作清单）`{{INFO_ANIMATIONS}}`（全身动画名+时长）`{{VIEWS}}`（房间命名视角）。
   **这 7 个清单每次出片前都现取 `GET /info`，不要照抄文档里的旧值**（模型、动画、视角随时会增减）。
   完整变量表见 `docs/hydrogen-news-prompt.md` 末尾。

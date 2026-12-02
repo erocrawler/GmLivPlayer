@@ -97,4 +97,4 @@
 | `{{INFO_ANIMATIONS}}` | `GET /info` → `animations` 的文件名（+时长） |
 | `{{ACTIONS_ARONA}}` `{{ACTIONS_PLANA}}` | `GET /info` → `vrmModels.<vrm>.actions` |
 | `{{VIEWS}}` | `GET /info` → `bg3d.arona_room.glb.views` 的键 |
-| `{{FILTER}}` | 早间写 `null`，晚间写 `"blue-night"` |
+| `{{FILTER}}` | 早间、晚间都写 `"blue-night"`（duo 要求） |
