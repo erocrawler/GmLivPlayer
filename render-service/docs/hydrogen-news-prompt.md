@@ -32,13 +32,15 @@
 （竖屏时用上面的 base_view 和 cx；横屏时 base_view 写 "wide"，cx 省略。）
 
 ### 你可以用的东西（只能从这些里选，写别的会被拒绝）
-- 动作 `action`（每句至多一个，可空）：nod / shake / tilt / hop / shy
+- 动作 `action`（每句至多一个，可空）：
+  - 阿罗娜可用：{{ACTIONS_ARONA}}
+  - 普拉娜可用：{{ACTIONS_PLANA}}
 - 表情 `expr`（`{名字: 0~1}`，可空）：
   - 阿罗娜可用：{{EXPRESSIONS_ARONA}}
   - 普拉娜可用：{{EXPRESSIONS_PLANA}}（只有这几个，没有脸红）
 - 全身动画 `anim`（可空，只能用上半身层，`layer` 固定写 "upper"；`offset` 是相对该句开始的秒数）：{{INFO_ANIMATIONS}}
 - 镜头 `shot`（每句可选；不写 = 保持上一个镜头）：
-  - `view`：wide（全景）/ full / half（半身）/ bust（胸像）/ face（脸）
+  - `view`（命名视角，取自房间配置）：{{VIEWS}}。一般 wide = 全景，full = 全身，half = 半身，bust = 胸像，face = 脸；以实际清单为准。
   - `focus`：arona / plana。特写（half/bust/face）必须写 focus，写谁就框谁；wide 不写 focus。
   - `dur`：过渡秒数，默认 0.5，范围 0–3。想硬切就写 0。
 - 视线 `to`：camera（对屏幕前的老师说，看镜头）/ arona / plana（对另一位说）。向观众播报写 camera；两人互相接话写对方。
@@ -93,4 +95,6 @@
 | `{{MATERIAL}}` | tavily 搜到的标题 + 摘要 + 链接，原样 |
 | `{{EXPRESSIONS_ARONA}}` `{{EXPRESSIONS_PLANA}}` | `GET /info` → `vrmModels.arona_toon3c.vrm.expressions` / `plana_polandick.vrm.expressions` |
 | `{{INFO_ANIMATIONS}}` | `GET /info` → `animations` 的文件名（+时长） |
+| `{{ACTIONS_ARONA}}` `{{ACTIONS_PLANA}}` | `GET /info` → `vrmModels.<vrm>.actions` |
+| `{{VIEWS}}` | `GET /info` → `bg3d.arona_room.glb.views` 的键 |
 | `{{FILTER}}` | 早间写 `null`，晚间写 `"blue-night"` |

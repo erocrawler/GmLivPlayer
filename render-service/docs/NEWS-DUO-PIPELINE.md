@@ -23,7 +23,7 @@
 - 角色（固定，不让 hydrogen 改）：
   - `arona`：`arona_toon3c.vrm`，名牌「アロナ/阿罗娜」，**scale 0.83**（和普拉娜等高，实测 425:424 像素）。
   - `plana`：`plana_polandick.vrm`，名牌「プラナ/普拉娜」，scale 1。
-- 内置动作（`timeline[].action`）：`nod / shake / tilt / hop / shy`（每句至多一个）。
+- 内置动作（`timeline[].action`，每句至多一个）：以 `GET /info` → `vrmModels.<vrm>.actions` 为准，2026-12-02 两个模型都是 `nod / shake / tilt / hop / shy`。
 - 表情：**每个角色不一样**，用 `GET /info` → `vrmModels.<vrm>.expressions`，原样给 hydrogen：
   - 阿罗娜 19 个（含 happy / smile / smileEyes / shy / surprised / sad / angry / relaxed / cry / sweat …）。
   - 普拉娜只有 5 个：`smile / happy / angry / sad / relaxed`。**没有 blush**。写了不存在的表情会被整条拒绝。
@@ -46,7 +46,8 @@
 - 把 `docs/hydrogen-news-prompt.md` 里「系统提示词」整段原样放进 system，把下面这些填进「变量」：
   `{{DATE}}` `{{EDITION}}`（早间/晚间）`{{CANVAS}}`（portrait/landscape）`{{LANGUAGE}}` `{{TARGET_SECONDS}}`（默认 60–90）
   `{{LINES_HINT}}`（目标秒数÷4）`{{FILTER}}`（早间 null，晚间 "blue-night"）`{{MATERIAL}}`（步骤 1 的素材）
-  `{{EXPRESSIONS_ARONA}}` `{{EXPRESSIONS_PLANA}}`（两个角色的表情清单，来自 /info）`{{INFO_ANIMATIONS}}`（`animations` 的名字+时长）。
+  `{{EXPRESSIONS_ARONA}}` `{{EXPRESSIONS_PLANA}}` `{{ACTIONS_ARONA}}` `{{ACTIONS_PLANA}}`（两个角色的表情和动作清单）`{{INFO_ANIMATIONS}}`（全身动画名+时长）`{{VIEWS}}`（房间命名视角）。
+  **这 7 个清单每次出片前都现取 `GET /info`，不要照抄文档里的旧值**（模型、动画、视角随时会增减）。
   完整变量表见 `docs/hydrogen-news-prompt.md` 末尾。
 - 变量缺一个就停，不要留空发出去。
 
