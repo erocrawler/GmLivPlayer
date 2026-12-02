@@ -28,7 +28,7 @@ export function createScenes(d) {
   const { ASSETS, PLAYER, JOBS, SHM, INTERNAL, jobs, queue, pump, json, log, readWav, envelope, freeVramMiB, freeDiskMB, freeShmMB, chromium, FONT, vrmModels, vrmCaps, vrmCredit, safeName,
     MIN_VRAM_MIB, MIN_DISK_MB, MIN_SHM_MB, MAX_PIXELS, MAX_FRAMES } = d;
   const env = d.env || process.env;
-  const quiet = parseQuiet(env.SCENES_QUIET === undefined ? '08:55-09:30' : env.SCENES_QUIET);
+  const quiet = parseQuiet(env.SCENES_QUIET || '');   // OFF by default (duo 2026-12-02: the only client is Arona); an explicit SCENES_QUIET="HH:MM-HH:MM" (China time) turns the window on
   const frameTimeoutMs = +(env.SCENE_FRAME_TIMEOUT_MS || 30000), loadTimeoutMs = +(env.SCENE_LOAD_TIMEOUT_MS || 180000);
   const totalTimeoutMs = (frames) => Math.max(+(env.SCENE_TOTAL_TIMEOUT_MIN_S ?? 300) * 1000, frames * +(env.SCENE_TOTAL_MS_PER_FRAME ?? 4000));   // whole frame loop: at least 5 min, else 4 s a frame
   const maxActors = Math.min(SCENE_LIMITS.maxActors, +(env.SCENES_MAX_ACTORS || SCENE_LIMITS.maxActors));
@@ -97,7 +97,7 @@ export function createScenes(d) {
       let v; try { v = validateScene(parsed, ctx); } catch (e) { fail(res, e); return true; }
       if (parts.length === 2) { json(res, 200, { ok: true, warnings: v.warnings, plan: planView(v.scene) }); return true; }
       const wait = quietWait(quiet);
-      if (wait) { res.setHeader('retry-after', String(wait)); json(res, 503, { error: `scene rendering is paused during ${quiet.text} CST (the configured quiet window)`, code: 'E_SCENE_QUIET_WINDOW', retryAfter: wait }); return true; }
+      if (wait) { res.setHeader('retry-after', String(wait)); json(res, 503, { error: `scene rendering is paused during ${quiet.text} CST (SCENES_QUIET)`, code: 'E_SCENE_QUIET_WINDOW', retryAfter: wait }); return true; }
       const n = v.scene.actors.length, vram = freeVramMiB(), vf = vramFor(v.scene);
       if (vram >= 0 && vram < vf.gate) { json(res, 507, { error: `insufficient free VRAM: ${vram} MiB (this ${n}-actor scene needs about ${vf.need} MiB and the gate is ${vf.gate})`, code: 'E_SCENE_RESOURCE' }); return true; }
       if (freeDiskMB() < MIN_DISK_MB) { json(res, 507, { error: `insufficient free disk: ${freeDiskMB()} MB (need ${MIN_DISK_MB})`, code: 'E_SCENE_RESOURCE' }); return true; }
