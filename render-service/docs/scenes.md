@@ -62,8 +62,8 @@
 | `timeline[].text` | ≤200 字 | `""` | 仅记录/将来字幕用，**不烧录** |
 | `timeline[].expr` | `{表情id: 0–1}` | — | 句首起生效，句末 +0.25 s 回到该角色默认表情（若下一句更早则不回） |
 | `timeline[].action` | `nod/shake/tilt/hop/shy` | — | 句首触发一次 |
-| `highlight` | `{enabled, dim, scaleSpeaker, scaleOthers, back, lift, ease, hold, lead}` | 开；0.78 / 1.03 / 0.98 / 0.15 m / 0 / 0.25 s / 0.35 s / 0 | 说话人亮度 1.0、其余 `dim`；缩放 speaker/others；非说话人沿景深后移 `back`（米，补偿透视不变小）；`ease` 渐变时长；`hold` 说完后继续亮多久 |
-| `nameplate` | `{enabled, pos, fontSize, color, activeColor, bg, activeBg, opacity, activeOpacity}` | 开；`auto`；0.034（占画布短边）| `pos`: `auto`（模板决定，后排在头顶）/`above`/`below` |
+| `highlight` | `{enabled, dim, scaleSpeaker, scaleOthers, back, lift, ease, hold, lead}` | **关**（2026-12-02 起默认关，写 `enabled:true` 才开）；开启后默认值 0.78 / 1.03 / 0.98 / 0.15 m / 0 / 0.25 s / 0.35 s / 0 | 说话人亮度 1.0、其余 `dim`；缩放 speaker/others；非说话人沿景深后移 `back`（米，补偿透视不变小）；`ease` 渐变时长；`hold` 说完后继续亮多久 |
+| `nameplate` | `{enabled, pos, fontSize, color, activeColor, bg, activeBg, opacity, activeOpacity}` | **关**（2026-12-02 起默认关，写 `enabled:true` 才显示）；开启后默认 `auto`；0.034（占画布短边）| `pos`: `auto`（模板决定，后排在头顶）/`above`/`below` |
 | `camera` | `{mode?, view?, lens?, focus?, follow?, viewTimeline?, speaker?}` | 固定 | 仅房间；见 3.5。最简：`{view:"wide"}`（该 GLB 的 `views` 预设），省略用文件相机 |
 | `filter` | `"blue-night"` 或 `{preset?, bloom?, dof?, dofRange?, grade?, outline?, bgBlur?, sparkle?}`（各 0–2，1 = 预设，0 = 关该项） | 无 | 后期滤镜，见 3.6。错 → `E_SCENE_FILTER` |
 | `gain` | 0–1 | 0.65 | 口型包络增益（同 `/jobs`） |

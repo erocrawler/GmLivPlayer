@@ -65,10 +65,10 @@ test('activation: trapezoid per line, hold after it, max over lines, pure in t',
   assert.equal(activation(lines, 1.5, { ...hl, lead: 0.5 }), 1); assert.ok(activation(lines, 0.75, { ...hl, lead: 0.5 }) > 0, 'lead starts it early');
 });
 test('highlightAt: speaker is full size and bright, others dimmer/smaller/back; disabled = neutral; linear in a', () => {
-  const H = HIGHLIGHT_DEFAULTS, on = highlightAt(H, 1), off = highlightAt(H, 0), mid = highlightAt(H, 0.5);
+  const H = { ...HIGHLIGHT_DEFAULTS, enabled: true }, on = highlightAt(H, 1), off = highlightAt(H, 0), mid = highlightAt(H, 0.5);
   assert.deepEqual(on, { bright: 1, scale: H.scaleSpeaker, dz: 0, lift: H.lift }); assert.equal(off.bright, H.dim); assert.equal(off.scale, H.scaleOthers); assert.equal(off.dz, -H.back);
   assert.ok(Math.abs(mid.bright - (1 + H.dim) / 2) < 1e-12);
-  assert.deepEqual(highlightAt({ ...H, enabled: false }, 0), { bright: 1, scale: 1, dz: 0, lift: 0 });
+  assert.deepEqual(highlightAt({ ...H, enabled: false }, 0), { bright: 1, scale: 1, dz: 0, lift: 0 }); assert.equal(HIGHLIGHT_DEFAULTS.enabled, false, 'highlight is off unless asked for (duo 2026-12-02)');
 });
 test('time <-> frame mapping', () => {
   assert.equal(frameTime(0, 24, 0.6), -0.6); assert.ok(Math.abs(frameTime(24, 24, 0.6) - 0.4) < 1e-12);
