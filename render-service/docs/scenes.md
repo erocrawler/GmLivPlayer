@@ -21,7 +21,7 @@
 
 | 方法 路径 | 作用 |
 |---|---|
-| `POST /scenes/validate` | 干跑：校验 + 解析后的计划（帧数、站位、每句起止、估算耗时/显存/门槛）。**不排队、不占资源、不看静默时段。** |
+| `POST /scenes/validate` | 干跑：校验 + 解析后的计划（帧数、站位、每句起止、估算耗时/显存/门槛）。**不排队、不占资源（也不看静默时段，如果开了的话）。** |
 | `POST /scenes` | 校验 → 门槛 → 排队（与 `/jobs` 共用一个队列，≤5，一次跑一个）。202 返回 `{id,state,plan}` |
 | `GET /scenes/<id>` | `{state: queued/running/done/error, progress, frames, videoSec, renderSec, renderer, bytes, actors[], credit, warnings[], error, code, textures, bg3d?, room?}` |
 | `GET /scenes/<id>/video.mp4` | 成片（`done` 后） |
@@ -36,7 +36,7 @@
 | 路径 | 类型/范围 | 默认 | 说明 |
 |---|---|---|---|
 | `schema` | `"arona-scene/1"` | 必填 | |
-| `canvas` | `{orientation?, width?, height?, fps?}` | 横屏 1280×720、24 fps | 要么给 `orientation:"landscape"/"portrait"`（1280×720 / 720×1280），要么 `width`+`height`（64–2048，像素≤2.2e6）；`fps` 1–30。宽≥高选横屏站位表，否则竖屏表 |
+| `canvas` | `{orientation?, width?, height?, fps?}` | 横屏 1280×720、24 fps | 要么给 `orientation:"landscape"/"portrait"`（1280×720 / 720×1280），要么 `width`+`height`（64–2048，像素≤2.2e6）；`fps` **整数** 1–30（7.3 这类小数 → `E_SCENE_SCHEMA`，路径 `canvas.fps`）。宽≥高选横屏站位表，否则竖屏表 |
 | `pre` / `post` | 0–10 s | 0.6 / 1.0 | 首句前/末句后的静默（同 `/jobs`） |
 | `background` | `{color:"#rrggbb"}` 或 `{image:"<已上传 bg 素材>"}` 或 `{bg3d:"arona_room.glb"}` | `#20222b` | 三选一；房间见 `/info.bg3d` |
 | `layout.template` | `solo / duo-lr / trio / quad / custom` | 按人数：1→solo 2→duo-lr 3→trio 4→quad | `custom` 每个 actor 必须给 `pos` |
@@ -46,7 +46,7 @@
 | `actors[].vrm` | `/info.vrmModels` 的键（带后缀） | 必填 | 同一个文件可以出现多次（各自独立加载） |
 | `actors[].name` | ≤24 字 | = id | 名牌文字 |
 | `actors[].slot` | 整数，1 = 最左 | 按顺序补空位 | 模板槽位 |
-| `actors[].pos` | `{cx, footY, h, z?, face?, plate?}` | — | 自定义站位（画布比例：`cx` 水平中心；`footY` 脚线，自上而下；`h` 全身高占画布高；`z` 层，大者在前） |
+| `actors[].pos` | `{cx, footY, h, z?, face?, plate?}` | — | 自定义站位（画布比例：`cx` 水平中心；`footY` 脚线，自上而下；`h` 全身高占画布高；`z` 层，大者在前）。`face` 只能是 `left/right/camera`，`plate` 只能是 `above/below`，其他值 → `E_SCENE_SCHEMA`（路径 `actors[i].pos.face` / `.plate`；以前会被静默当默认值） |
 | `actors[].face` | `left / right / camera` | 模板给 | 朝向（绕 y 轴 ∓22°） |
 | `actors[].scale` | 0.3–2 | 1 | |
 | `actors[].idle` | bool | `true` | 呼吸/眨眼/摆动（复用单人页面的待机，各角色随机相位互不同步） |
@@ -187,10 +187,12 @@ actor id 不能叫 `auto` / `off` / `camera`**当且仅当**场景用了 `lookAt
 | `E_SCENE_OVERLAP_LIMIT` | 400 | 一句在上一句结束前开始（超过 1 帧容差）——**MVP 不支持抢话** |
 | `E_SCENE_DURATION` | 400 | 帧数 > 1800 |
 | `E_SCENE_PIXELS` | 400 | 画布像素 > 2.2e6 |
-| `E_SCENE_QUIET_WINDOW` | 503 + `Retry-After` | 落在静默时段（默认 08:55–09:30 北京时间，`SCENES_QUIET=""` 关闭）。`/scenes/validate` 不受影响 |
+| `E_SCENE_QUIET_WINDOW` | 503 + `Retry-After` | **默认关闭，可选**：只有显式设置了 `SCENES_QUIET="HH:MM-HH:MM"`（北京时间）才会出现，落在该时段内的提交被拒。不设置就永远不会出现（`/info.scenes.quiet` 为 `[]`）。`/scenes/validate` 不受影响 |
 | `E_SCENE_BUSY` | 429 | 队列满（≥5） |
 | `E_SCENE_RESOURCE` | 507 | 空闲显存 < 本场景门槛 / 根盘 < 1500 MB / shm < 1000 MB（提交时和开跑时各查一次） |
-| `E_SCENE_TIMEOUT` | 任务态 error | 单帧（默认 30 s）或整个帧循环（默认 max(300 s, 4 s×帧数)）超时 |
+| `E_SCENE_TIMEOUT` | 任务态 error | 单帧（默认 30 s）、整个帧循环（默认 max(300 s, 4 s×帧数)）或 **ffmpeg 封装（默认 300 s，`SCENE_FFMPEG_TIMEOUT_S`；超时即 SIGKILL）**超时 |
+| `E_SCENE_PAGE_LOAD` | 任务态 error | **渲染页面加载失败**：页面文件 404（消息里带文件名，如 `/scene-look.mjs (HTTP 404)`）、同源请求失败、加载期间页面抛错。几秒内就报，不再等满 180 s。通常是部署漏了文件 |
+| `E_SCENE_PAGE_CRASH` | 任务态 error | 渲染页面（Chromium 标签页）崩溃 |
 | `E_SCENE_LAYER_FAILED` | 任务态 error | 页面/模型加载失败、ffmpeg 失败等 |
 | `E_SCENE_LOOKAT_UNUSED` / `E_SCENE_LOOKAT_NOOP` | warning | 该句 `to` 但说话人的 lookAt 是关的（无效果）/ 单人场景开了 lookAt 却没有 `to:"camera"` |
 | `E_SCENE_ACTOR_SILENT` / `E_SCENE_CREDIT_SKIPPED` | warning | 角色没台词 / 仅开发机：ffmpeg 无 drawtext（`SCENES_ALLOW_NO_DRAWTEXT=1`），生产没有这个开关就直接报错 |
@@ -203,7 +205,8 @@ actor id 不能叫 `auto` / `off` / `camera`**当且仅当**场景用了 `lookAt
 * **名牌**：选 **DOM/CSS 覆盖层**而不是 Canvas 贴图：`Page.captureScreenshot` 本来就截整页，DOM 文字用 Chromium 自己的字体回退（CJK 不用另做字形图集）、样式（圆角/半透明/配色）一行 CSS；静止平面角色的位置由布局表直接算；房间和走动角色用站位投影（不跟随骨骼）；每帧显式写样式（无 CSS transition），确定性。代价：依赖 3090 上 Chromium 能找到 CJK 字体（`fc-match "WenQuanYi Zen Hei Mono"` 已在 `/jobs` 署名里用到，**部署后要看一帧确认**）。
 * **口型分轨**：`buildTracks()` 把每句 WAV 放到该说话人自己的轨道上（统一到最高采样率，线性重采样），再对**每条轨道**调用 `server.mjs` 里原有的 `envelope()`（通过依赖注入拿到，没复制）；每帧页面收到 `{actorId:{mouth,hl,expr?,acts?}}`。
 * **混音**：各轨相加成一条单声道（有峰值 >0.98 时整体缩放），写 16-bit WAV 到 `/dev/shm`，与 `/jobs` 同一条 ffmpeg 命令（`adelay=pre`、`apad`、`-t total`、AAC 128k、libx264 crf20）封装。
-* **超时/清理**：页面加载 180 s、单帧（evaluate 与截图各自）30 s、整个帧循环预算；任何失败都 `browser.close()`、删 `/dev/shm/<id>`、删 `jobs/<id>`（不在根盘留半成品）。只作用于新代码路径，`/jobs` 的帧循环没动。
+* **超时/清理**：页面加载 180 s（但页面文件 404/请求失败/页面抛错/崩溃会**立刻**失败：`E_SCENE_PAGE_LOAD`/`E_SCENE_PAGE_CRASH`）、单帧（evaluate 与截图各自）30 s、整个帧循环预算、ffmpeg 封装 300 s（超时 SIGKILL）、浏览器关闭 15 s（超时则杀进程）——任何一处挂住都不会永久占住共享队列；任何失败都 `browser.close()`、删 `/dev/shm/<id>`、删 `jobs/<id>`（不在根盘留半成品）。只作用于新代码路径，`/jobs` 的帧循环没动。
+* **日志摘要**：每个场景在服务日志里有一行开始、一行结束的 `scene-summary {json}`（任务 id、actors 数、frames、renderer、显存门槛判定 `vramGate` pass/fail/n/a、`freeVramBeforeMiB`/`freeVramAfterMiB`（取不到写 `n/a`）、耗时、`result` ok/error、`code`），失败时也有。`grep scene-summary` 即可。
 * **释放**：任务结束先 `disposeScene()`（`VRMUtils.deepDispose` 每个角色 + `renderer.dispose()` + `forceContextLoss()`），状态里的 `textures:{before,after}` 是 three.js 自己的资源计数（实测 after 全为 0）；随后 `browser.close()`（一任务一 Chromium，与 `/jobs` 相同）。
 
 ## 6. curl 示例
@@ -225,12 +228,13 @@ curl -s -H "x-render-key: $K" $B/scenes/$ID/video.mp4 -o scene.mp4
 
 > **仓库布局 ≠ 主机布局。** 仓库里 `render-service/` 是平铺的（`server.mjs`、`scenes.mjs`、`render-scene.html`、`scene-*.mjs` 同一层）；主机上 Node 文件在 `service/`，页面与前端文件在 `player/`。下表里的 `service/…`、`player/…` 指**主机**路径。仓库→主机的映射、暂存脚本（`tools/stage-host-layout.sh`）与完整步骤见 [DEPLOY-3090.md](DEPLOY-3090.md)；`scene-core.mjs`、`scene-look.mjs` 在主机上要**两边都放**（页面以 `/scene-core.mjs` 载入，`scene-plan.mjs`/`scenes.mjs` 以 `./scene-core.mjs` 载入）。
 
-**要拷的文件（全部新增，除 `server.mjs`）**
+**要拷的文件（全部新增，除 `server.mjs`；与 `tools/stage-host-layout.sh` 一致，下表即其输出：`service/` 8 个、`player/` 9 个 + Live2D 4 项）**
 
 | 文件 | 去向 | 大小 |
 |---|---|---|
-| `service/scenes.mjs`、`service/scene-plan.mjs`、`service/audio-mix.mjs`、`service/vram-estimate.mjs` | `/workspace/plana-render/service/` | ≈ 50 KB |
-| `player/render-scene.html`、`player/scene-{core,motion,clips,room,look}.mjs` | `/workspace/plana-render/player/`（**注意是 player/，静态站根**） | ≈ 31 KB |
+| `service/scenes.mjs`、`service/scene-plan.mjs`、`service/audio-mix.mjs`、`service/vram-estimate.mjs` | `/workspace/plana-render/service/` | ≈ 61 KB |
+| **`service/scene-core.mjs`、`service/scene-look.mjs`**（与 player/ 里的是同一个文件，**两边都要放**：漏了 `service/` 这份服务起不来，漏了 `player/` 这份页面 404 → `E_SCENE_PAGE_LOAD`） | `/workspace/plana-render/service/` | ≈ 22 KB |
+| `player/render-scene.html`、`player/scene-{core,motion,clips,room,look}.mjs` | `/workspace/plana-render/player/`（**注意是 player/，静态站根**） | ≈ 49 KB |
 | `service/server.mjs`（补丁：+6 行/−2 行，见 `git diff main -- service/server.mjs`） | 先传成 `server-new.mjs`，`node --check`，备份后 `mv` | 55 KB |
 
 VRMA 路径复用 `/jobs` 已用的 `@pixiv/three-vrm-animation`，房间需包含 `VrmBody.setRoom` 的现有 `dist-multi`。
@@ -239,7 +243,7 @@ VRMA 路径复用 `/jobs` 已用的 `@pixiv/three-vrm-animation`，房间需包�
 
 **步骤**
 
-1. 预检：`/info` → `running:false queued:0`；`df` 余量 ≥ 1500 MB + 一点点；**不在 08:55–09:30（北京时间）**做（重启会掐掉在跑的任务）。
+1. 预检：`/info` → `running:false queued:0`（重启会掐掉在跑的任务，所以只在空闲时重启）；`df` 余量 ≥ 1500 MB + 一点点。
 2. 备份：`cp service/server.mjs service/server.mjs.bak-before-scenes-$(date +%Y%m%dT%H%M%S)`。
 3. 新文件先放（它们只被新 server 引用，放着不影响旧进程）；`server-new.mjs` 用 `/opt/nvm/versions/node/v24.21.0/bin/node --check` 过一遍；再 `mv server-new.mjs server.mjs`。
 4. **需要重启**：`supervisorctl restart arona-render`（约 5 s）。其它服务（strata/llama）不动。
@@ -250,7 +254,7 @@ VRMA 路径复用 `/jobs` 已用的 `@pixiv/three-vrm-animation`，房间需包�
 
 **回滚**：`mv service/server.mjs.bak-before-scenes-<ts> service/server.mjs && supervisorctl restart arona-render`；新文件留着无害（也可 `rm`）。`/jobs` 在回滚前后行为相同。
 
-**可调环境变量**（supervisor 里加；都有默认）：`SCENES_QUIET`（`08:55-09:30`，空串关）、`SCENES_MAX_ACTORS`（≤4）、`SCENES_VRAM_FIXED_MIB`（120）、`SCENES_VRAM_MARGIN_MIB`（750）、`SCENE_FRAME_TIMEOUT_MS`（30000）、`SCENE_LOAD_TIMEOUT_MS`（180000）、`SCENE_TOTAL_TIMEOUT_MIN_S`（300）、`SCENE_TOTAL_MS_PER_FRAME`（4000）。关掉 scenes：不提供开关，直接回滚；或 `SCENES_MAX_ACTORS=0`（`/scenes` 全部 400）。
+**可调环境变量**（supervisor 里加；都有默认）：`SCENES_QUIET`（**默认空 = 关闭**；要开才设成 `HH:MM-HH:MM`，北京时间）、`SCENES_MAX_ACTORS`（≤4）、`SCENES_VRAM_FIXED_MIB`（120）、`SCENES_VRAM_MARGIN_MIB`（750）、`SCENE_FRAME_TIMEOUT_MS`（30000）、`SCENE_LOAD_TIMEOUT_MS`（180000）、`SCENE_TOTAL_TIMEOUT_MIN_S`（300）、`SCENE_TOTAL_MS_PER_FRAME`（4000）、`SCENE_FFMPEG_TIMEOUT_S`（300：本机 4 核实测 libx264 编 600 帧 720p 用 7.4 s，最大场景 1800 帧约 1 分钟，300 s 约 5 倍余量；可写小数）、`SCENE_CLOSE_TIMEOUT_MS`（15000：关浏览器的上限，超时就杀进程）。关掉 scenes：不提供开关，直接回滚；或 `SCENES_MAX_ACTORS=0`（`/scenes` 全部 400）。
 
 ## 8. 显存：没有实测，怎么估
 
