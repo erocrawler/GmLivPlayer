@@ -1,0 +1,19 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": { "width": 640, "height": 360, "fps": 12 },
+  "pre": 0.25, "post": 0.5,
+  "background": { "bg3d": "arona_room.glb" },
+  "camera": { "mode": "speaker", "view": "wide", "speaker": { "shot": { "zoom": 1.6, "lens": 1.6, "y": 0.05 }, "dur": 0.5, "lead": 0.15, "outro": "wide" } },
+  "filter": { "preset": "blue-night", "bloom": 1, "dof": 1, "grade": 1 },
+  "lookAt": { "mode": "auto" },
+  "nameplate": { "enabled": true, "pos": "above" },
+  "actors": [
+    { "id": "arona", "name": "阿罗娜", "vrm": "arona_toon3c.vrm", "idle": false },
+    { "id": "miku",  "name": "初音",   "vrm": "HatsuneMikuNT.vrm", "idle": false }
+  ],
+  "timeline": [
+    { "speaker": "arona", "audio": "t_a1.wav", "text": "夜里的教室也很安静呢。" },
+    { "speaker": "miku",  "audio": "t_b1.wav", "gap": 0.5, "text": "嗯，灯光有点蓝。" },
+    { "speaker": "arona", "audio": "t_a2.wav", "gap": 0.5, "text": "那我们继续吧。" }
+  ]
+}
