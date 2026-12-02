@@ -111,7 +111,7 @@ export function placeActor(p, view, gauge, extra = {}) {
 }
 
 // ---- highlight ----
-export const HIGHLIGHT_DEFAULTS = { enabled: true, dim: 0.78, scaleSpeaker: 1.03, scaleOthers: 0.98, back: 0.15, lift: 0.0, ease: 0.25, hold: 0.35, lead: 0.0 };
+export const HIGHLIGHT_DEFAULTS = { enabled: false, dim: 0.78, scaleSpeaker: 1.03, scaleOthers: 0.98, back: 0.15, lift: 0.0, ease: 0.25, hold: 0.35, lead: 0.0 };
 const smooth = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
 /** How "on" an actor is at time t (0..1): each of its lines is a trapezoid — it rises over `ease` seconds from `lead` before the line,
  *  holds through the line and `hold` seconds after it, and falls over `ease`. A function of t alone, so frames render in any order. */
@@ -138,7 +138,7 @@ export const quantize = (t, fps) => Math.round(t * fps) / fps;
 export const frameCount = (pre, dur, post, fps) => Math.ceil((pre + dur + post) * fps);
 
 // ---- name plates ----
-export const NAMEPLATE_DEFAULTS = { enabled: true, pos: 'auto', fontSize: 0.034, color: '#e8ecf4', activeColor: '#ffffff', bg: '#2b3040', activeBg: '#4a78d8', opacity: 0.72, activeOpacity: 0.95 };
+export const NAMEPLATE_DEFAULTS = { enabled: false, pos: 'auto', fontSize: 0.034, color: '#e8ecf4', activeColor: '#ffffff', bg: '#2b3040', activeBg: '#4a78d8', opacity: 0.72, activeOpacity: 0.95 };
 /** where a plate's anchor goes (canvas fractions): below the feet or above the head */
 export function plateAnchor(p, pos, plateH = 0.07) {   // plateH: the plate's height as a share of the canvas height
   const where = pos === 'auto' ? (p.plate || 'below') : pos, hh = p.h * p.scale;

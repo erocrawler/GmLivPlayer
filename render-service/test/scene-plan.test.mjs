@@ -10,7 +10,7 @@ test('a valid 2-actor scene: defaults, resolved layout, frame count', () => {
   assert.deepEqual(warnings, []); assert.equal(scene.canvas.width, 1280); assert.equal(scene.canvas.height, 720); assert.equal(scene.canvas.fps, 24); assert.equal(scene.pre, 0.6); assert.equal(scene.post, 1); assert.equal(scene.layout.template, 'duo-lr');
   const [l1, l2] = scene.timeline; assert.equal(l1.start, 0); assert.equal(l1.end, 1.5); assert.ok(Math.abs(l2.start - 1.8) <= 0.5 / 24 + 1e-9, 'default gap 0.3 after the previous line, on the frame grid'); assert.ok(Math.abs(l2.start * 24 - Math.round(l2.start * 24)) < 1e-9); assert.ok(Math.abs(l2.end - (l2.start + 1)) < 1e-9);
   assert.equal(scene.speechDur, l2.end); assert.equal(scene.frames, Math.ceil((0.6 + l2.end + 1) * 24)); assert.equal(scene.actors[0].place.slot, 1); assert.equal(scene.actors[1].place.face, 'left');
-  assert.equal(scene.highlight.enabled, true); assert.equal(scene.nameplate.enabled, true); assert.equal(scene.actors[0].name, 'a');
+  assert.equal(scene.highlight.enabled, false); assert.equal(scene.nameplate.enabled, false); assert.equal(scene.actors[0].name, 'a');
 });
 test('portrait canvas picks the portrait slots; explicit width/height are honoured; presets', () => {
   const p = validateScene(duo({ canvas: { orientation: 'portrait' } }), fakeCtx()).scene; assert.deepEqual([p.canvas.width, p.canvas.height, p.canvas.orientation], [720, 1280, 'portrait']);
