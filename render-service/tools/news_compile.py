@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""news_compile.py — 把 hydrogen 写的 screenplay.json 机械地编译成 /scenes 请求体（arona-scene/1）。
+
+只做确定性的事，不做创作判断：
+  1. screenplay 里每句的 audio 已由调用方（阿罗娜）填好（TTS 后上传的 wav 文件名）。
+  2. 第一遍：不带镜头/动画，POST /scenes/validate，拿到每句的起止时间。
+  3. 第二遍：用起止时间把「第几句用什么镜头 / 什么动画」换算成绝对时间，写入 camera.viewTimeline / actors[].animations，再 validate。
+  4. 成功 → 写出 scene.json，stdout 打一行 JSON {"ok":true,...}；失败 → stdout 一行 {"ok":false,"errors":[...]}，退出码 2。
+
+用法：
+  python3 news_compile.py --screenplay sp.json --out scene.json --base http://127.0.0.1:27662 --key-file /workspace/plana-render/.key
+  （阿罗娜在别的机器上就把 --base 换成 https://arona.gmgard.com，key 用 x-render-key 同一把）
+"""
+import argparse, json, sys, urllib.request, urllib.error
+
+LEAD = 0.15      # 镜头比句首提前开始过渡
+DUR_DEFAULT = 0.5
+OUTRO_AFTER = 0.3
+
+def http(base, key, path, body=None):
+    req = urllib.request.Request(base + path, data=(json.dumps(body).encode() if body is not None else None),
+                                 headers={'x-render-key': key, 'content-type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        try: return e.code, json.load(e)
+        except Exception: return e.code, {'error': 'HTTP %d' % e.code}
+
+def fail(errors):
+    print(json.dumps({'ok': False, 'errors': errors}, ensure_ascii=False)); sys.exit(2)
+
+def build(sp, with_timing, starts, ends, info):
+    sc = sp['scene']; lines = sp['lines']
+    canvas = {'orientation': sc.get('canvas', 'portrait'), 'fps': 24}
+    d = {'schema': 'arona-scene/1', 'canvas': canvas, 'pre': 0.6, 'post': 1.2,
+         'background': {'bg3d': sc.get('room', 'arona_room.glb')},
+         'layout': {'template': sc.get('layout', 'duo-lr'),
+                    'overrides': {a['id']: dict({'face': 'camera'}, **({'cx': sc['cx'][a['id']]} if sc.get('cx', {}).get(a['id']) is not None else {})) for a in sc['actors']}},
+         'highlight': {'enabled': False}, 'nameplate': {'enabled': bool(sc.get('nameplate', True)), 'pos': 'auto'},
+         'lookAt': {'mode': 'auto'},
+         'actors': [], 'timeline': []}
+    if sc.get('filter'): d['filter'] = sc['filter']
+    for a in sc['actors']:
+        x = {'id': a['id'], 'name': a.get('name', a['id']), 'vrm': a['vrm']}
+        if a.get('scale') not in (None, 1, 1.0): x['scale'] = a['scale']
+        d['actors'].append(x)
+    prev = None
+    for ln in lines:
+        t = {'speaker': ln['speaker'], 'audio': ln['audio'], 'text': ln.get('text', '')}
+        if prev is not None: t['gap'] = ln.get('gap', 0.35)
+        for k in ('expr', 'action', 'to'):
+            if ln.get(k): t[k] = ln[k]
+        d['timeline'].append(t); prev = ln
+    if with_timing:
+        keys = []
+        base_view = sc.get('base_view', 'wide')
+        d['camera'] = {'view': base_view}
+        for i, ln in enumerate(lines):
+            shot = ln.get('shot')
+            if not shot: continue
+            k = {'t': round(starts[i] - LEAD, 3), 'view': shot['view'], 'dur': shot.get('dur', DUR_DEFAULT)}
+            if shot.get('focus'): k['focus'] = shot['focus']
+            if shot.get('lens'): k['lens'] = shot['lens']
+            keys.append(k)
+        # 去重 + 保证过渡在下一关键帧前结束（时间不能相同）
+        keys.sort(key=lambda k: k['t'])
+        out = []
+        for k in keys:
+            if out and k['t'] - out[-1]['t'] < 0.05: out[-1] = k; continue
+            out.append(k)
+        # 末尾回到基础镜头
+        if lines:
+            out.append({'t': round(ends[-1] + OUTRO_AFTER, 3), 'view': base_view, 'dur': 0.5})
+        for i in range(len(out) - 1):
+            room = out[i+1]['t'] - out[i]['t'] - 0.02
+            if out[i].get('dur', 0) > room: out[i]['dur'] = max(0, round(room, 3))
+        if out: d['camera']['viewTimeline'] = out
+        # 动画
+        per = {a['id']: [] for a in sc['actors']}
+        for i, ln in enumerate(lines):
+            an = ln.get('anim')
+            if not an: continue
+            if an['file'] not in info.get('animations', {}):
+                fail([{'path': 'lines[%d].anim.file' % i, 'message': 'unknown animation ' + an['file']}])
+            who = an.get('actor') or ln['speaker']
+            e = {'t': round(starts[i] + an.get('offset', 0), 3), 'file': an['file']}
+            if an.get('layer'): e['layer'] = an['layer']
+            per[who].append(e)
+        for a in d['actors']:
+            if per.get(a['id']): a['animations'] = per[a['id']]
+    return d
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--screenplay', required=True); ap.add_argument('--out', required=True)
+    ap.add_argument('--base', default='http://127.0.0.1:27662'); ap.add_argument('--key-file', required=True)
+    a = ap.parse_args()
+    key = open(a.key_file).read().strip()
+    sp = json.load(open(a.screenplay, encoding='utf-8'))
+    miss = [i for i, l in enumerate(sp['lines']) if not l.get('audio')]
+    if miss: fail([{'path': 'lines[%d].audio' % i, 'message': 'audio not filled (TTS/upload first)'} for i in miss])
+    st, info = http(a.base, key, '/info')
+    if st != 200: fail([{'message': '/info HTTP %d' % st}])
+    d1 = build(sp, False, None, None, info)
+    st, r = http(a.base, key, '/scenes/validate', d1)
+    if st != 200 or not r.get('ok'): fail(r.get('errors') or [{'message': r.get('error', 'validate failed')}])
+    tl = r['plan']['timeline']
+    starts = [x['start'] for x in tl]; ends = [x['end'] for x in tl]
+    d2 = build(sp, True, starts, ends, info)
+    st, r2 = http(a.base, key, '/scenes/validate', d2)
+    if st != 200 or not r2.get('ok'): fail(r2.get('errors') or [{'message': r2.get('error', 'validate failed (2nd pass)')}])
+    json.dump(d2, open(a.out, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    p = r2['plan']
+    print(json.dumps({'ok': True, 'out': a.out, 'frames': p.get('frames'), 'videoSec': p.get('videoSec'),
+                      'estSec': p.get('estSec'), 'vramGateMiB': p.get('vramGateMiB'),
+                      'cameraSwitches': (p.get('camera') or {}).get('switches'), 'warnings': r2.get('warnings', [])}, ensure_ascii=False))
+
+if __name__ == '__main__': main()

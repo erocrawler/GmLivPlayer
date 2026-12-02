@@ -244,6 +244,8 @@ curl -s -H "x-render-key: $K" $B/scenes/<id>/video.mp4 -o scene.mp4
 5. 早间新闻双人播报（duo 要用的场景）
 ---------------------------------------------------------------------
 
+**2026-12-02 起，双人新闻（早间/晚间、竖屏/横屏）的完整流程以 `docs/NEWS-DUO-PIPELINE.md` 为准**（hydrogen 编台词/镜头/动作，阿罗娜只做机械步骤；含 `tools/news_compile.py` 编译脚本和 `docs/hydrogen-news-prompt.md` 提示词）。下面保留的是最初的早间示例，只当参考。
+
 目标：两位角色轮流播报同一条新闻。一条新闻一条视频。
 
 典型流程：
