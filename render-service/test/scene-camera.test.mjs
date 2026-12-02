@@ -26,7 +26,7 @@ test('cuts (dur 0) are what /jobs viewTimeline does: the latest key whose t has 
   assert.equal(cameraAt(cam, 1 - 1e-12).zoom, 3, 'a frame time one rounding error before the key still lands on it (i/fps - pre is not exact)');
   assert.equal(cameraAt(cam, -10).x, 0);
 });
-test('a key without view/numbers is the room camera again (defaults), not "the previous key" — as in /jobs', () => {
+test('a key state with no numbers is the room camera (the defaults), not "the previous key" (the plan decides what a view-less key means)', () => {
   const cam = camOf([key(1, { zoom: 3, lens: 2 }), key(2, {})], { zoom: 1 });
   const c = cameraAt(cam, 2.5); assert.equal(c.zoom, CAMERA_DEFAULTS.zoom); assert.equal(c.lens, 1);
 });
@@ -110,9 +110,12 @@ test('viewTimeline: keys are sorted, resolved against the room\'s views, and kee
   assert.equal(sc.camera.keys[0].dur, 0); assert.equal(sc.camera.keys[0].zoom, 2); assert.equal(sc.camera.base.zoom, 1);
   assert.equal(cameraAt(sc.camera, 2).zoom, 2);
 });
-test('viewTimeline key lens / no view: no view = the room camera, lens given on the key wins over the view\'s', () => {
-  const sc = ok(room({ viewTimeline: [{ t: 1, lens: 2.5 }, { t: 2, view: 'face', lens: 1 }] }));
-  assert.equal(sc.camera.keys[0].zoom, 1); assert.equal(sc.camera.keys[0].lens, 2.5); assert.equal(sc.camera.keys[1].lens, 1);
+test('viewTimeline key without a view keeps the BASE view (a key lists what changes); lens on the key wins over the view\'s; an object view starts from the defaults', () => {
+  const sc = ok(room({ view: 'face', viewTimeline: [{ t: 1, lens: 2.5 }, { t: 2, view: 'wide', lens: 1.2 }, { t: 3, follow: false }, { t: 4, view: { zoom: 2 } }] }));
+  const k = sc.camera.keys; assert.equal(k[0].zoom, 3.2); assert.equal(k[0].y, 0.03); assert.equal(k[0].lens, 2.5, 'face is lens 3; the key says 2.5');
+  assert.equal(k[1].zoom, 1); assert.equal(k[1].lens, 1.2); assert.equal(k[2].zoom, 3.2, 'back to the base, not "the previous key"'); assert.equal(k[2].lens, 3);
+  assert.equal(k[3].zoom, 2); assert.equal(k[3].y, 0); assert.equal(k[3].lens, 1, 'a numeric view object names its own numbers; the rest are the defaults (as /jobs)');
+  assert.equal(ok(room({ lens: 2, viewTimeline: [{ t: 1, focus: 'a' }] })).camera.keys[0].lens, 2, 'camera.lens is part of the base a key keeps');
 });
 test('viewTimeline errors: time order (E_SCENE_CAMERA_TIME), a transition cut short, ranges, unknown keys, too many', () => {
   assert.deepEqual(codes(room({ viewTimeline: [{ t: 1 }, { t: 1 }] })), ['E_SCENE_CAMERA_TIME']);
@@ -147,6 +150,13 @@ test('camera.mode "speaker": keys are written from the resolved timeline; it ref
   assert.deepEqual(codes(room({ mode: 'speaker', speaker: { outro: 'zoom' } })), ['E_SCENE_CAMERA_RANGE']); assert.deepEqual(codes(room({ mode: 'speaker', speaker: { mystery: 1 } })), ['E_SCENE_SCHEMA']);
   assert.deepEqual(codes(room({ speaker: { lens: 2 } })), ['E_SCENE_SCHEMA'], 'speaker options without the mode');
   assert.equal(ok(room({ mode: 'speaker', speaker: { shot: 'face' } })).camera.keys[0].zoom, 3.2); assert.deepEqual(codes(room({ mode: 'speaker', speaker: { shot: 'nope' } })), ['E_SCENE_ROOM']);
+});
+test('speaker default shot: the room\'s own "half" view when it has one, else a plain 2x lens; speaker.lens still wins', () => {
+  const noHalf = { ...ctx, roomCaps: (f) => (f === 'room.glb' ? { glb: { camera: {}, lights: [] }, config: { views: { wide: { zoom: 1 } } } } : null) };
+  const k0 = validateScene(room({ mode: 'speaker' }), noHalf).scene.camera.keys[0]; assert.equal(k0.zoom, 1); assert.equal(k0.lens, 2);
+  const withHalf = { ...ctx, roomCaps: (f) => (f === 'room.glb' ? { glb: { camera: {}, lights: [] }, config: { views: { half: { x: 0, y: -0.07, zoom: 2.7, lens: 2, gaze: 1 } } } } : null) };
+  const k1 = validateScene(room({ mode: 'speaker' }), withHalf).scene.camera.keys[0]; assert.equal(k1.zoom, 2.7); assert.equal(k1.y, -0.07); assert.equal(k1.lens, 2);
+  assert.equal(validateScene(room({ mode: 'speaker', speaker: { lens: 1.5 } }), withHalf).scene.camera.keys[0].lens, 1.5);
 });
 test('the frame plan is untouched by a camera: same frames, same keys, with or without camera fields', () => {
   const env = { a: () => 0.3, b: () => 0.2 };
