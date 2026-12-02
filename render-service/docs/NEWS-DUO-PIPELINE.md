@@ -87,7 +87,7 @@ python3 render-service/tools/news_compile.py --screenplay sp.json --out scene.js
 - `POST /scenes` 提交 `scene.json`，取 `id`；先确认 `id` 是 12 位十六进制，不是就是报错，停。
 - 轮询 `GET /scenes/<id>`，每 3 秒一次；`state` = `done` / `error`。**不要在报错时空等**：`id` 不合法就不要进轮询。
 - 门槛：`/info.freeVramMiB` 约 1807，门槛 `vramGateMiB` 超过它会 507。507 → 停，告诉 duo。
-- 渲染耗时参考：27.5 秒的双人房间片约 41–49 秒渲染；竖屏 12.6 秒约 40 秒。
+- 渲染耗时参考：27.5 秒的双人房间片约 41–49 秒渲染；竖屏 12.6 秒（304 帧，含镜头切换和一段上半身动画）renderSec 25.4 秒。
 
 ### 步骤 9：取片发群
 - `GET /scenes/<id>/video.mp4`，存本地。
