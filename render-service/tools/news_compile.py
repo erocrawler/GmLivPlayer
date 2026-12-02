@@ -18,8 +18,14 @@ FIXED_ACTORS = [
     {'id': 'arona', 'vrm': 'arona_toon3c.vrm', 'name': 'アロナ', 'scale': 0.83},   # 与普拉娜等高（实测 425:424 px）
     {'id': 'plana', 'vrm': 'plana_polandick.vrm', 'name': 'プラナ', 'scale': 1},
 ]
-FIXED_PORTRAIT = {'base_view': {'x': 0, 'y': 0.2, 'zoom': 1.55, 'pitch': 0, 'yaw': 0, 'lens': 1},   # 竖屏两人全身入画
-                  'cx': {'arona': 0.36, 'plana': 0.64}}
+FIXED_PORTRAIT = {'base_view': {'x': 0, 'y': 0.33, 'zoom': 2.6, 'pitch': 0, 'yaw': 0, 'lens': 1},   # 竖屏：两人头到脚都在画面里、占约 80% 高（duo 17:57 要求大部分上半身入画）
+                  'cx': {'arona': 0.42, 'plana': 0.58}}
+# 竖屏的单人景别（房间命名视角在竖屏里不合适：wide 人物太小，half 只剩头肩）。focus 再把镜头平移到说话人。
+# 实测（2026-12-02 3090）：zoom 2.6 + lens 1 = 头到脚；lens 1.5 = 头到膝（大部分上半身）；lens 1.8 = 头到腰。
+PORTRAIT_SHOTS = {
+    'full': {'x': 0, 'y': 0.33, 'zoom': 2.6, 'pitch': 0, 'yaw': 0, 'lens': 1},
+    'half': {'x': 0, 'y': 0.33, 'zoom': 2.6, 'pitch': 0, 'yaw': 0, 'lens': 1.5},
+}
 LEAD = 0.15      # 镜头比句首提前开始过渡
 DUR_DEFAULT = 0.5
 OUTRO_AFTER = 0.3
@@ -72,7 +78,10 @@ def build(sp, with_timing, starts, ends, info):
         for i, ln in enumerate(lines):
             shot = ln.get('shot')
             if not shot: continue
-            v = base_view if (shot['view'] == 'wide' and portrait) else shot['view']
+            v = shot['view']
+            if portrait:
+                if v == 'wide': v = base_view
+                elif v in PORTRAIT_SHOTS: v = PORTRAIT_SHOTS[v]
             k = {'t': round(starts[i] - LEAD, 3), 'view': v, 'dur': shot.get('dur', DUR_DEFAULT)}
             if shot.get('focus'): k['focus'] = shot['focus']
             if shot.get('lens'): k['lens'] = shot['lens']

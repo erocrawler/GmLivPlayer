@@ -104,13 +104,14 @@ python3 render-service/tools/news_compile.py --screenplay sp.json --out scene.js
 {
   "meta": {"date","title","language"},
   "scene": {"canvas","layout":"duo-lr","room":"arona_room.glb","base_view":"wide"|{x,y,zoom,pitch,yaw,lens},
-            "cx":{"arona":0.36,"plana":0.64},"nameplate":true,"filter":null|"blue-night",
+            "cx":{"arona":0.42,"plana":0.58},"nameplate":true,"filter":null|"blue-night",
             "actors":[{"id","vrm","name","scale"}, …]},
   "lines":[{"id","speaker","tone","text","expr","action","to","gap","shot":{"view","focus","dur","lens"},
             "anim":{"file","layer","offset","actor"}}]
 }
 ```
-- 竖屏全景推荐：`base_view = {"x":0,"y":0.2,"zoom":1.55,"pitch":0,"yaw":0,"lens":1}`，`cx = {"arona":0.36,"plana":0.64}`（实测两人全身入画、等高）。竖屏用命名视角 `wide` 时人物只占画面约 20% 高，不推荐。
+- 竖屏全景推荐：`base_view = {"x":0,"y":0.33,"zoom":2.6,"pitch":0,"yaw":0,"lens":1}`，`cx = {"arona":0.42,"plana":0.58}`（实测两人全身入画、等高）。竖屏用房间命名视角 `wide` 时人物只占画面约 20% 高，不推荐。
+- 竖屏的景别由脚本换算（hydrogen 照常写 `view` 名字，**不需要写数字**）：`wide` = 上面的两人全景；`full` = 单人头到脚；`half` = 单人头到膝（大部分上半身，推荐的主力特写）；`bust` / `face` 沿用房间视角（头肩 / 脸）。
 - `shot.view` 写命名视角，`focus` 写说话人 id 才会框到那个人（否则框两人中间的墙）。特写（`half/bust/face`）推荐都写 `focus`。
 - `to:"camera"` = 对屏幕前的老师说话（看镜头）；两人之间对话写对方 id。
 - 阿罗娜不要直接改 `scene.json`；要改就回 hydrogen。

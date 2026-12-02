@@ -26,8 +26,8 @@
   {"id":"plana","vrm":"plana_polandick.vrm","name":"プラナ","scale":1}
 ],
 "room": "arona_room.glb", "layout": "duo-lr",
-"cx": {"arona":0.36,"plana":0.64},
-"base_view": {"x":0,"y":0.2,"zoom":1.55,"pitch":0,"yaw":0,"lens":1}
+"cx": {"arona":0.42,"plana":0.58},
+"base_view": {"x":0,"y":0.33,"zoom":2.6,"pitch":0,"yaw":0,"lens":1}
 ```
 （竖屏时用上面的 base_view 和 cx；横屏时 base_view 写 "wide"，cx 省略。）
 
@@ -40,7 +40,7 @@
   - 普拉娜可用：{{EXPRESSIONS_PLANA}}（只有这几个，没有脸红）
 - 全身动画 `anim`（可空，只能用上半身层，`layer` 固定写 "upper"；`offset` 是相对该句开始的秒数）：{{INFO_ANIMATIONS}}
 - 镜头 `shot`（每句可选；不写 = 保持上一个镜头）：
-  - `view`（命名视角，取自房间配置）：{{VIEWS}}。一般 wide = 全景，full = 全身，half = 半身，bust = 胸像，face = 脸；以实际清单为准。
+  - `view`（命名视角，取自房间配置）：{{VIEWS}}。只写名字，不要写数字。含义：wide = 两人全景（头到脚）；full = 单人头到脚；half = 单人头到膝（大部分上半身，主力特写）；bust = 头肩；face = 脸部特写。以实际清单为准。
   - `focus`：arona / plana。特写（half/bust/face）必须写 focus，写谁就框谁；wide 不写 focus。
   - `dur`：过渡秒数，默认 0.5，范围 0–3。想硬切就写 0。
 - 视线 `to`：camera（对屏幕前的老师说，看镜头）/ arona / plana（对另一位说）。向观众播报写 camera；两人互相接话写对方。
@@ -48,7 +48,7 @@
 
 ### 导演规则（让它像一档节目）
 1. 开场用全景（wide）同时拍到两人，说话人用 camera 看向观众。
-2. 之后按说话人切特写：每次换人就切到那个人的 half 或 bust（`focus` = 说话人）；同一个人连说 2 句保持不切。
+2. 之后按说话人切特写：每次换人就切到那个人的 half（大部分上半身）；重要句子才用 bust / face（`focus` = 说话人）；同一个人连说 2 句保持不切。
 3. 镜头要有节奏：全景和特写穿插，重要句子（数字、转折）用 bust/face；不要每句都切，连续 3 句以上同一景别会闷。
 4. 动作和表情要和台词内容一致：惊讶用 surprised（阿罗娜）/ happy（普拉娜）；强调、点头用 nod；疑问用 tilt。动作不要每句都加，约一半的句子有就够。
 5. 阿罗娜的 `tone` 多为 lively，普拉娜多为 calm，偶尔 shy。两人性格差异要体现在用词里。
