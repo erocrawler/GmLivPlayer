@@ -26,7 +26,7 @@ if(q.get('bg')) document.body.style.backgroundImage=`url(${q.get('bg')})`; else 
 window.sceneReady=false; window.err=null;
 const NOOP_RENDERER={render(){},setSize(){},setClearColor(){},dispose(){},info:{memory:{},render:{}}};
 const COLOR_PROPS=['color','shadeColorFactor','emissive','matcapFactor'];
-let R=null, scene=null, camera=null, S=null, room=null, camSpec=null, scratchCam=null; const actors=new Map(); let order=[];
+let R=null, scene=null, camera=null, S=null, room=null, camSpec=null, scratchCam=null, fxInfo=null; const actors=new Map(); let order=[];
 function collectMaterials(root){
   const seen=new Set(), out=[];
   root.traverse(o=>{ if(!o.isMesh) return; for(const m of (Array.isArray(o.material)?o.material:[o.material])){ if(!m||seen.has(m)) continue; seen.add(m);
@@ -102,6 +102,12 @@ window.initScene=async(spec)=>{
   S=spec;
   R=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,premultipliedAlpha:true,preserveDrawingBuffer:true});
   R.setClearColor(0x000000,0); R.setPixelRatio(1); R.setSize(W,H,false);
+  // optional post-processing (arona-scene/1 `filter`): the SAME fx.js as /jobs (render.html), installed on this page's one renderer. It hooks renderer.render() through the host
+  // object's `renderer` property; getVRMs() tells it which figures are "the character" (mask / focus), roomConfig() the room's scale. Only fetched when a filter was asked for.
+  if(spec.filter){
+    const host={ getVRMs:()=>order.map(a=>a.vrm), roomConfig:()=>room?.roomConfig() };
+    try{ const {installFx}=await import('/fx.js'); fxInfo=installFx(host,W,H,spec.filter,!!spec.room); host.renderer=R; window.fxInfo=fxInfo }catch(e){ throw new Error('fx: '+String(e.message||e)) }
+  }
   scene=new THREE.Scene();
   if (!spec.room) { const light=new THREE.DirectionalLight(0xffffff,Math.PI); light.position.set(1,1,1).normalize(); scene.add(light,new THREE.AmbientLight(0xffffff,0.6)); }   // the single-actor page's own two lights
   const Vh=CAMERA.viewHeightM, D=Vh/2/Math.tan(CAMERA.fovDeg*Math.PI/360);
@@ -218,6 +224,7 @@ window.stepScene=(frame)=>{
         eyeFwd:a.eyeRestQ?P(AZ.clone().applyQuaternion(a.vrm.humanoid.getRawBoneNode('leftEye').getWorldQuaternion(_qa).multiply(_qb.copy(a.eyeRestQ).invert()))):null} }
   }
   for(const a of order) followPlate(a);
+  if(fxInfo) fxInfo.time=t+(S.pre||0);   // the filter's sparkle clock: a function of the frame's own time, so frames can still be rendered in any order
   R.render(scene,camera);
   return applied;
 };
