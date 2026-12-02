@@ -164,3 +164,22 @@ test('the frame plan is untouched by a camera: same frames, same keys, with or w
   assert.equal(plain.frames, moving.frames);
   for (const i of [0, 10, 30, 55]) assert.equal(JSON.stringify(plain.frame(i)), JSON.stringify(moving.frame(i)), `frame ${i}: the camera is the page's job, the plan stays a function of the timeline`);
 });
+
+// ---- the shipped examples (rooms included, with a stand-in for arona_room.glb's .bg.json) stay valid ----
+import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
+test('every shipped example validates, rooms too; the camera / filter examples really switch the features on, and no old example grows a camera or a filter', () => {
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '../examples'), caps = { expressions: ['smile', 'happy', 'angry', 'sad', 'relaxed', 'surprised'], actions: ['nod', 'shake', 'tilt', 'hop', 'shy'] };
+  const view = (o) => ({ x: 0, y: 0, zoom: 1, pitch: 0, yaw: 0, gaze: 1, lens: 1, ...o });
+  const roomCaps = (f) => (f === 'arona_room.glb' ? { glb: { camera: {}, lights: [] }, config: { views: { wide: view({}), full: view({ y: 0.21, zoom: 2.5 }), half: view({ y: -0.07, zoom: 2.7, lens: 2 }), bust: view({ y: -0.058, zoom: 3.6, lens: 2 }), face: view({ y: 0.03, zoom: 3.2, lens: 3 }) },
+    anchors: { 'desk15-seat': { x: 12.54, z: 13.45, y: 0.34, yaw: 0 }, 'desk15-side': { x: 15.56, z: 11.87, y: 0, yaw: 0 } } } } : null);
+  const ctx = fakeCtx({ vrmCaps: () => caps, audioInfo: () => ({ dur: 1.5, rate: 24000 }), hasBg: () => true, hasAnimation: () => true, roomCaps });
+  const seen = {};
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+    const { scene } = validateScene(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')), ctx); seen[f] = scene;
+    const wantsCamera = /camera|speaker/.test(f), wantsFilter = /filter|camera/.test(f) && f !== 'duo-room-camera.json';
+    assert.equal(!!scene.camera, wantsCamera, `${f}: camera`); assert.equal(!!scene.filter, wantsFilter, `${f}: filter`);
+  }
+  assert.ok(Object.keys(seen).length >= 16);
+  assert.equal(seen['duo-room-camera.json'].camera.keys.length, 3); assert.equal(seen['duo-room-camera.json'].camera.keys[0].focus, 'arona');
+  assert.equal(seen['duo-dialogue-camera.json'].camera.mode, 'speaker'); assert.ok(seen['duo-dialogue-camera.json'].camera.keys.length >= 4); assert.equal(seen['duo-dialogue-camera.json'].filter.grade, 0.5);
+});

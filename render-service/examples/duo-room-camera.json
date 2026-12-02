@@ -1,0 +1,24 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": { "width": 640, "height": 360, "fps": 12 },
+  "pre": 0.25, "post": 0.5,
+  "background": { "bg3d": "arona_room.glb" },
+  "camera": {
+    "view": "wide",
+    "viewTimeline": [
+      { "t": 0.9, "view": { "zoom": 1.6, "lens": 1.6, "y": 0.05 }, "focus": "arona", "dur": 0.6, "ease": "inout" },
+      { "t": 2.0, "view": { "zoom": 1.6, "lens": 1.6, "y": 0.05 }, "focus": "miku",  "dur": 0.5 },
+      { "t": 3.7, "view": "wide", "focus": null,    "dur": 0.8 }
+    ]
+  },
+  "nameplate": { "enabled": true, "pos": "above" },
+  "highlight": { "enabled": false },
+  "actors": [
+    { "id": "arona", "name": "阿罗娜", "vrm": "arona_toon3c.vrm", "idle": false },
+    { "id": "miku",  "name": "初音",   "vrm": "HatsuneMikuNT.vrm", "idle": false }
+  ],
+  "timeline": [
+    { "speaker": "arona", "audio": "t_a1.wav", "text": "今天我们换个角度看看教室。" },
+    { "speaker": "miku",  "audio": "t_b1.wav", "gap": 0.5, "text": "镜头跟着说话的人走哦。" }
+  ]
+}

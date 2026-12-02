@@ -1,0 +1,15 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": { "width": 640, "height": 360, "fps": 12 },
+  "pre": 0.25, "post": 0.5,
+  "background": { "color": "#3a4a66" },
+  "filter": "blue-night",
+  "actors": [
+    { "id": "arona", "name": "阿罗娜", "vrm": "arona_toon3c.vrm", "idle": false },
+    { "id": "miku",  "name": "初音",   "vrm": "HatsuneMikuNT.vrm", "idle": false }
+  ],
+  "timeline": [
+    { "speaker": "arona", "audio": "t_a1.wav", "text": "给背景加一点蓝色的夜。" },
+    { "speaker": "miku",  "audio": "t_b1.wav", "gap": 0.4, "text": "人物这边只加了一点光晕。" }
+  ]
+}
