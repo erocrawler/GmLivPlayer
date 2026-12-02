@@ -233,7 +233,8 @@ export function validateScene(body, ctx) {
       const hasMove = c.focus !== undefined || c.follow !== undefined || c.viewTimeline !== undefined || cameraMode === 'speaker';
       if (hasMove && !background.bg3d) err('E_SCENE_ROOM', 'camera', NEED_ROOM);
       const baseFocus = c.focus === undefined ? null : focusOf(c.focus, null, 'camera.focus'), baseFollow = followOf(c.follow, null, 'camera.follow');
-      const base = makeState({ ...(bv?.nums || {}), ...(lens !== undefined ? { lens } : {}), focus: baseFocus, follow: baseFollow });
+      const baseNums = { ...(bv?.nums || {}), ...(lens !== undefined ? { lens } : {}) };
+      const base = makeState({ ...baseNums, focus: baseFocus, follow: baseFollow });
       // keys
       const keys = [];
       if (c.viewTimeline !== undefined) {
@@ -244,12 +245,12 @@ export function validateScene(body, ctx) {
           if (!isObj(k)) { err('E_SCENE_SCHEMA', p, 'viewTimeline key must be an object'); return; }
           keysOk(k, ['t', 'view', 'lens', 'focus', 'follow', 'dur', 'ease'], p);
           const t = num(k.t, 0, -10, 120, `${p}.t`, 'E_SCENE_CAMERA_TIME');
-          // no view = the room's own camera (as /jobs); lens/focus/follow say the rest
+          // no view = the base view unchanged (camera.view / camera.lens): a key lists what changes. (/jobs resets to the room's camera; an authored object view still starts from the defaults, as there)
           const kv = k.view === undefined ? null : readView(k.view, `${p}.view`);
           const klens = k.lens === undefined ? undefined : cn(k.lens, 1, ...CAMERA_VIEW_RANGES.lens, `${p}.lens`);
           const dur = k.dur === undefined ? 0 : cn(k.dur, 0, 0, CAMERA_LIMITS.maxDur, `${p}.dur`);
           if (k.ease !== undefined && !CAMERA_EASES.includes(k.ease)) err('E_SCENE_CAMERA_RANGE', `${p}.ease`, `ease must be one of ${CAMERA_EASES.join(', ')}`);
-          keys.push({ ...makeState({ ...(kv?.nums || {}), ...(klens !== undefined ? { lens: klens } : {}), focus: focusOf(k.focus, baseFocus, `${p}.focus`), follow: followOf(k.follow, baseFollow, `${p}.follow`) }),
+          keys.push({ ...makeState({ ...(kv ? kv.nums : baseNums), ...(klens !== undefined ? { lens: klens } : {}), focus: focusOf(k.focus, baseFocus, `${p}.focus`), follow: followOf(k.follow, baseFollow, `${p}.follow`) }),
             t, dur, ease: CAMERA_EASES.includes(k.ease) ? k.ease : SPEAKER_DEFAULTS.ease });
         });
         keys.sort((a, b) => a.t - b.t);
@@ -373,7 +374,8 @@ export function validateScene(body, ctx) {
     if (sp.lens !== undefined) so.lens = num(sp.lens, 1, ...CAMERA_VIEW_RANGES.lens, 'camera.speaker.lens', 'E_SCENE_CAMERA_RANGE');
     if (sp.ease !== undefined) { if (!CAMERA_EASES.includes(sp.ease)) err('E_SCENE_CAMERA_RANGE', 'camera.speaker.ease', `ease must be one of ${CAMERA_EASES.join(', ')}`); else so.ease = sp.ease; }
     if (sp.outro !== undefined) { if (sp.outro !== 'hold' && sp.outro !== 'wide') err('E_SCENE_CAMERA_RANGE', 'camera.speaker.outro', 'outro must be "hold" (stay on the last speaker) or "wide" (back to the base view)'); else so.outro = sp.outro; }
-    let shot = { zoom: 1, lens: 2 };
+    const half = background.config?.views?.half;   // the room's own waist-up view when it has one (data-driven), else a plain 2x lens
+    let shot = half ? Object.fromEntries(CAMERA_VIEW_KEYS.map((k) => [k, half[k]])) : { zoom: 1, lens: 2 };
     if (sp.shot !== undefined) {
       if (typeof sp.shot === 'string') { try { const rv = roomView(sp.shot, background.config.views, background.bg3d); shot = Object.fromEntries(CAMERA_VIEW_KEYS.map((k) => [k, rv[k]])); } catch (e) { err('E_SCENE_ROOM', 'camera.speaker.shot', e.message); } }
       else if (isObj(sp.shot) && keysOk(sp.shot, CAMERA_VIEW_KEYS, 'camera.speaker.shot')) { shot = {}; for (const k of CAMERA_VIEW_KEYS) if (sp.shot[k] !== undefined) shot[k] = num(sp.shot[k], CAMERA_DEFAULTS[k], ...CAMERA_VIEW_RANGES[k], `camera.speaker.shot.${k}`, 'E_SCENE_CAMERA_RANGE'); }
