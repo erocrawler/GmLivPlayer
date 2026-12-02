@@ -9,13 +9,13 @@
 #
 #   --link   symlink instead of copy (local dev: edit in the repo, run from <dest-dir>)
 #
-# scene-core.mjs and scene-look.mjs are pure modules used by BOTH sides: the page imports them as /scene-core.mjs (player/),
+# scene-core.mjs, scene-look.mjs and scene-camera.mjs are pure modules used by BOTH sides: the page imports them as /scene-core.mjs (player/),
 # scene-plan.mjs / scenes.mjs import them as ./scene-core.mjs (service/) — so they are staged into both directories.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="${1:?usage: stage-host-layout.sh <dest-dir> [--link]}"; mode="${2:-}"
-service=(server.mjs bg3d-config.mjs scenes.mjs scene-plan.mjs audio-mix.mjs vram-estimate.mjs scene-core.mjs scene-look.mjs)
-player=(render.html fx.js render-livliv.html render-scene.html scene-core.mjs scene-motion.mjs scene-clips.mjs scene-room.mjs scene-look.mjs)
+service=(server.mjs bg3d-config.mjs scenes.mjs scene-plan.mjs audio-mix.mjs vram-estimate.mjs scene-core.mjs scene-look.mjs scene-camera.mjs)
+player=(render.html fx.js render-livliv.html render-scene.html scene-core.mjs scene-motion.mjs scene-clips.mjs scene-room.mjs scene-look.mjs scene-camera.mjs)
 # live2d/ is flattened into player/ on the host: live2d/render-live2d.html -> player/render-live2d.html, live2d/{Core,Framework,live2d-assets}/ -> player/…
 mkdir -p "$dest/service" "$dest/player"
 put() { # src dst
