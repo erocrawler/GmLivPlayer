@@ -10,9 +10,10 @@
 |---|---|
 | 仅 VRM（`backend` 只能是 `vrm`，别的 → `E_SCENE_BACKEND_MIX`） | LivLiv / Live2D 角色（它们的页面互不兼容，仍走 `/jobs`） |
 | 1–4 个角色同屏，布局模板 `solo / duo-lr / trio / quad / custom` | 5–6 人 |
-| 固定镜头（`camera.mode:"fixed"`） | 镜头切换、说话人特写 |
+| 房间里的镜头：视角 / 视角时间线（硬切或过渡）/ 跟随走位 / 框住某个角色（`focus`）/ 按说话人自动特写（`camera.mode:"speaker"`），见 3.5；平面背景固定镜头 | 平面背景的镜头推拉/平移（**仅房间**）、按内容的"反应镜头" |
 | 一次一个人说话；时间轴重叠 → `E_SCENE_OVERLAP_LIMIT` 报错 | 抢话（重叠对白） |
-| 平面背景（纯色/已上传图片）或共享 3D 房间 `bg3d` | `filter` 滤镜 |
+| 平面背景（纯色/已上传图片）或共享 3D 房间 `bg3d` | `filter` 的别的预设（目前只有 `blue-night`）；滤镜不处理名牌 |
+| `filter` 滤镜（`blue-night`，与 `/jobs` 同一份 `fx.js` 和同名同范围字段，平面和房间都有），见 3.6 | |
 | 名牌（DOM 覆盖层，随截图一起出） | 字幕烧录（仍由阿罗娜侧后期烧） |
 | 每人独立走位及 VRMA 轨道 | 寻路、碰撞、自动避开家具 |
 | **说话时扭头互看**（`lookAt` / `timeline[].to`，见 3.4；可选，缺省关闭） | 眼神接触的精确控制（眼球只做少量跟随） |
@@ -25,7 +26,7 @@
 | `POST /scenes` | 校验 → 门槛 → 排队（与 `/jobs` 共用一个队列，≤5，一次跑一个）。202 返回 `{id,state,plan}` |
 | `GET /scenes/<id>` | `{state: queued/running/done/error, progress, frames, videoSec, renderSec, renderer, bytes, actors[], credit, warnings[], error, code, textures, bg3d?, room?}` |
 | `GET /scenes/<id>/video.mp4` | 成片（`done` 后） |
-| `GET /info` | 旧字段**原样不变**；新增 `scenes` 块：schema、backends、maxActors、layouts、canvasPresets、overlap、camera、quiet、vram（门槛公式与每个模型的估算 MiB） |
+| `GET /info` | 旧字段**原样不变**；新增 `scenes` 块：schema、backends、maxActors、layouts、canvasPresets、overlap、camera（`modes`、范围、`viewTimeline`、`focus`/`follow`、`speaker` 默认值；**对象**，不是最初版本的数组）、filter（预设、字段、强度范围）、quiet、vram（门槛公式与每个模型的估算 MiB） |
 
 鉴权头与 `/jobs` 相同（`x-render-key`）。
 
@@ -63,7 +64,8 @@
 | `timeline[].action` | `nod/shake/tilt/hop/shy` | — | 句首触发一次 |
 | `highlight` | `{enabled, dim, scaleSpeaker, scaleOthers, back, lift, ease, hold, lead}` | 开；0.78 / 1.03 / 0.98 / 0.15 m / 0 / 0.25 s / 0.35 s / 0 | 说话人亮度 1.0、其余 `dim`；缩放 speaker/others；非说话人沿景深后移 `back`（米，补偿透视不变小）；`ease` 渐变时长；`hold` 说完后继续亮多久 |
 | `nameplate` | `{enabled, pos, fontSize, color, activeColor, bg, activeBg, opacity, activeOpacity}` | 开；`auto`；0.034（占画布短边）| `pos`: `auto`（模板决定，后排在头顶）/`above`/`below` |
-| `camera` | `{mode?:"fixed", view?:"wide"}` | 固定 | 房间可用该 GLB 对应的 `views` 预设；省略用文件相机 |
+| `camera` | `{mode?, view?, lens?, focus?, follow?, viewTimeline?, speaker?}` | 固定 | 仅房间；见 3.5。最简：`{view:"wide"}`（该 GLB 的 `views` 预设），省略用文件相机 |
+| `filter` | `"blue-night"` 或 `{preset?, bloom?, dof?, dofRange?, grade?, outline?, bgBlur?, sparkle?}`（各 0–2，1 = 预设，0 = 关该项） | 无 | 后期滤镜，见 3.6。错 → `E_SCENE_FILTER` |
 | `gain` | 0–1 | 0.65 | 口型包络增益（同 `/jobs`） |
 | `lookAt` | 对象，见 3.4 | 无（= 关） | 全场景默认的"说话扭头互看"参数；给了就对所有角色开（`mode:"auto"`），除非角色自己写 `mode:"off"` |
 | `actors[].lookAt` | 对象，见 3.4 | 继承 `lookAt` | 单个角色的覆盖；`mode` = `auto` / `off` / 另一个角色 id（固定看他） |
@@ -112,7 +114,7 @@
 
 ### 3.3 房间和每人动作
 
-- `background.bg3d` 使用与 `/jobs` 相同的 GLB、`.bg.json`（含配置目录覆盖）、相机、环境光和阴影。GLB 只加载一次，角色与家具在同一空间，互相遮挡。镜头固定，不随任何人物走动；名牌跟随人物站位。说话高亮在房间内仅改亮度，不改人物比例或坐标。
+- `background.bg3d` 使用与 `/jobs` 相同的 GLB、`.bg.json`（含配置目录覆盖）、相机、环境光和阴影。GLB 只加载一次，角色与家具在同一空间，互相遮挡。镜头默认固定（不写 `camera` 的移动字段就和以前完全一样），要动见 3.5；名牌跟随人物站位（镜头动时按当前相机重新投影）。说话高亮在房间内仅改亮度，不改人物比例或坐标。
 - 房间默认站位使用 `cx` 横向排开（`(cx - 0.5) × 4 m`），低于最前排的 `z` 放到后方 0.8 m；`h/footY` 只用于平面背景。房间中的人物大小用 `.bg.json` 的身高和人物自身的 `scale`。超出视野、穿过家具、地面高低变化由编排方处理。
 - `move`、`animations`、`actions` 每类最多 200 条/人，`t` 均相对音频起点（与 `timeline.start` 相同，负值用于前摇）。台词和 `pre/post` 决定总时长，动作不自动延长成片。
 - `move` 的 `x/y/z` 为米：以默认站位为原点，x 向默认相机右方，y 向上，z 朝默认相机；房间基准轴不随镜头预设或人物转身而变。房间键可用 `at` 指定 `/info.bg3d[文件].anchors` 中的锚点，x/z 改为相对它的偏移、缺省 y/yaw 继承锚点。段内默认线性，可设 `ease: "in"|"out"|"inout"`；`yaw:"auto"` 沿下一段移动方向，停止时沿用上一个方向。首尾关键帧外保持位置。
@@ -187,20 +189,33 @@ actor id 不能叫 `auto` / `off` / `camera`**当且仅当**场景用了 `lookAt
 
 `/scenes/validate` 的回包带 `plan.camera`（有镜头移动时）：`{mode, dynamic, base, keys:[{t, cut|dur+ease, view, focus?, follow?, auto?}], switches, cuts, transitions}`，`switches` = 关键帧（画面切换）总数。`/info.scenes.camera` 列出能力与范围。
 
+### 3.6 滤镜（`filter`，可选字段；**与 `/jobs` 同一份 `fx.js`，没有复制**）
+
+* 写法与语义同 `/jobs` 的 `filter`：`"blue-night"`，或 `{preset, bloom, dof, dofRange, grade, outline, bgBlur, sparkle}`，每项 0..2 是对预设的倍数（1 = 预设，0 = 关该项）；缺省/`null`/`false` = 没有滤镜，管线与以前完全一样（`fx.js` 都不会被页面加载）。预设名/键名/范围的检查在 `fx-config.mjs`，`server.mjs`（`/jobs`）和 `scene-plan.mjs` 共用一份。`/scenes` 比 `/jobs` 严一档：数字必须是 JSON 数字（`"1.5"` 字符串在 `/jobs` 被接受，这里 → `E_SCENE_FILTER`，路径 `filter.<键>`）。
+* **在哪一步**：页面里，每帧 `renderer.render()` 之后的后处理（调色、景深、泛光、描边、光点），然后截图 → ffmpeg 编码；ffmpeg 阶段没有额外滤镜（署名的 drawtext 照旧在最后，不被滤镜处理）。**名牌是 DOM 覆盖层，画在滤镜之上，不被处理**。
+* **平面背景**：背景（CSS 层）被模糊/调色，人物加泛光/描边（`fx.js` 的 `flat` 预设，同 `/jobs`）；**房间**：HDR 调色、夜空、景深、泛光、描边（`room` 预设）。景深的焦点 = 所有角色胸口到相机距离的平均值（`/jobs` 是一个角色；一个角色时数值相同），清晰带宽度按最高的角色；人物遮罩覆盖所有角色。
+* **无状态**：光点的时间钟由页面按本帧的时间设置（`fxInfo.time = t + pre`），不再数"已合成多少帧"（`/jobs` 仍是数帧），所以乱序渲染的 `/scenes` 帧仍是时间的函数。
+* **回归**：`/jobs` 的平面 + 滤镜、房间 + 滤镜两条请求，在 a1c6a96 与新代码上逐位一致（本机软渲染，`idle:false`，各 25/25 帧）。
+* 显存：滤镜多用的渲染目标（半精度浮点、MSAA 2x，若干张画布大小的目标）**没有计入** `/scenes` 的显存门槛。`README.md` 记录的 `/jobs` 实测是 768×768 单角色约 +60 MiB（3090）；`/scenes` 1280×720 + 房间 + 滤镜的峰值**待验证**（按画布面积粗估会更大，未测）。
+
 ## 4. 错误码
 
 回包：HTTP 状态 + `{"error","code","path","errors":[{code,path,message}…],"warnings":[…]}`；`errors` 列出**所有**发现的问题，`code/path` 是第一个。
 
 | code | HTTP | 触发 |
 |---|---|---|
-| `E_SCENE_SCHEMA` | 400 | 未知键、类型/范围错、`schema` 不对、`camera.mode` 不是 fixed、平面背景素材不存在、`timeline` 条数 |
+| `E_SCENE_SCHEMA` | 400 | 未知键、类型/范围错、`schema` 不对、`camera.mode` 不是 fixed/speaker、`camera.viewTimeline` 不是 ≤100 条的数组、平面背景素材不存在、`timeline` 条数 |
 | `E_SCENE_ACTOR_COUNT` | 400 | actors 不在 1..4（`SCENES_MAX_ACTORS` 可再压低） |
 | `E_SCENE_ACTOR_DUP` | 400 | actor id 重复或不符 `^[a-z][a-z0-9_]{0,19}$` |
 | `E_SCENE_ACTOR_MODEL` | 400 | `vrm` 不是 `/info.vrmModels` 里的文件 |
 | `E_SCENE_BACKEND_MIX` | 400 | `backend` 不是 `vrm`（同场景只支持 VRM） |
 | `E_SCENE_LAYOUT_UNKNOWN` | 400 | 模板名不在 `/info.scenes.layouts` |
 | `E_SCENE_LAYOUT_SLOTS` | 400 | 槽位不够/重复/越界、`custom` 缺 `pos`、overrides 指向不存在的 actor |
-| `E_SCENE_ROOM` | 400 | 房间/配置、镜头预设或走位锚点无效 |
+| `E_SCENE_ROOM` | 400 | 房间/配置、镜头预设或走位锚点无效；**平面背景里写了任何镜头字段**（`camera.view/lens/focus/follow/viewTimeline/mode:speaker`） |
+| `E_SCENE_CAMERA_RANGE` | 400 | 镜头数字越界/类型错：`view` 的 `x y zoom pitch yaw lens`、`camera.lens`、关键帧 `lens`/`dur`/`ease`、`follow.amount`、`speaker` 的数值/`ease`/`outro`（未知键仍是 `E_SCENE_SCHEMA`） |
+| `E_SCENE_CAMERA_TIME` | 400 | `viewTimeline`：`t` 超出 −10..120、两个关键帧 `t` 相同、上一个的 `t+dur` 超过下一个的 `t`；同时写了 `viewTimeline` 与 `mode:"speaker"` |
+| `E_SCENE_CAMERA_TARGET` | 400 | `focus` / `follow` 不是 actor id；`follow` 的 actor 没有 `move`；关键帧里只写数字的 `follow` 而 `camera.follow` 没指明跟谁 |
+| `E_SCENE_FILTER` | 400 | `filter` 不是预设名/对象、未知预设、未知键、数值不是 0..2 的 JSON 数字（`path` 为 `filter` 或 `filter.<键>`） |
 | `E_SCENE_LAYOUT_BOUNDS` | 400 | 出画 >15% 或同层重叠 >40% |
 | `E_SCENE_LINE_SPEAKER` | 400 | `speaker` 不是 actor id |
 | `E_SCENE_AUDIO_MISSING` | 400 | 音频素材不存在 / 没给 `audio`·`duration` / 两个都给 |
@@ -254,18 +269,21 @@ curl -s -H "x-render-key: $K" $B/scenes/$ID/video.mp4 -o scene.mp4
 
 > **仓库布局 ≠ 主机布局。** 仓库里 `render-service/` 是平铺的（`server.mjs`、`scenes.mjs`、`render-scene.html`、`scene-*.mjs` 同一层）；主机上 Node 文件在 `service/`，页面与前端文件在 `player/`。下表里的 `service/…`、`player/…` 指**主机**路径。仓库→主机的映射、暂存脚本（`tools/stage-host-layout.sh`）与完整步骤见 [DEPLOY-3090.md](DEPLOY-3090.md)；`scene-core.mjs`、`scene-look.mjs` 在主机上要**两边都放**（页面以 `/scene-core.mjs` 载入，`scene-plan.mjs`/`scenes.mjs` 以 `./scene-core.mjs` 载入）。
 
-**要拷的文件（全部新增，除 `server.mjs`；与 `tools/stage-host-layout.sh` 一致，下表即其输出：`service/` 8 个、`player/` 9 个 + Live2D 4 项）**
+**要拷的文件（全部新增，除 `server.mjs`、`fx.js`；与 `tools/stage-host-layout.sh` 一致，下表即其输出：`service/` 10 个、`player/` 10 个 + Live2D 4 项）**
 
 | 文件 | 去向 | 大小 |
 |---|---|---|
 | `service/scenes.mjs`、`service/scene-plan.mjs`、`service/audio-mix.mjs`、`service/vram-estimate.mjs` | `/workspace/plana-render/service/` | ≈ 61 KB |
 | **`service/scene-core.mjs`、`service/scene-look.mjs`**（与 player/ 里的是同一个文件，**两边都要放**：漏了 `service/` 这份服务起不来，漏了 `player/` 这份页面 404 → `E_SCENE_PAGE_LOAD`） | `/workspace/plana-render/service/` | ≈ 22 KB |
-| `player/render-scene.html`、`player/scene-{core,motion,clips,room,look}.mjs` | `/workspace/plana-render/player/`（**注意是 player/，静态站根**） | ≈ 49 KB |
+| `player/render-scene.html`、`player/scene-{core,motion,clips,room,look,camera}.mjs` | `/workspace/plana-render/player/`（**注意是 player/，静态站根**） | ≈ 60 KB |
+| **`service/scene-camera.mjs`**（与 player/ 里的是同一个文件，**两边都要放**：纯函数的镜头时间线，服务端校验和页面渲染共用）、**`service/fx-config.mjs`**（滤镜字段的检查，`server.mjs` 和 `scene-plan.mjs` 共用；只放 service/） | `/workspace/plana-render/service/` | ≈ 11 KB |
 | `service/server.mjs`（补丁：+6 行/−2 行，见 `git diff main -- service/server.mjs`） | 先传成 `server-new.mjs`，`node --check`，备份后 `mv` | 55 KB |
 
 VRMA 路径复用 `/jobs` 已用的 `@pixiv/three-vrm-animation`，房间需包含 `VrmBody.setRoom` 的现有 `dist-multi`。
 
-不需要改/拷：`render.html`、`fx.js`、`dist-multi/`、`bg3d-config.mjs`、node_modules、VRM 素材、`.key`。`tools/`、`test/`、`examples/`、`docs/` 是开发用，可不拷。
+**这次比第一版多改了两个主机上已有的文件**：`service/server.mjs`（`filter` 的检查改为引用 `fx-config.mjs`，其余同 §7 的补丁）和 **`player/fx.js`**（让它能服务多个角色 + 可由页面设置时钟；对 `/jobs` 的行为不变：本机 a1c6a96 对拍逐位一致，**部署后仍要在 3090 上跑一条 `/jobs` 的 `filter` 请求回归**）。
+
+不需要改/拷：`render.html`、`dist-multi/`、`bg3d-config.mjs`、node_modules、VRM 素材、`.key`。`tools/`、`test/`、`examples/`、`docs/` 是开发用，可不拷。
 
 **步骤**
 
@@ -310,7 +328,9 @@ VRMA 路径复用 `/jobs` 已用的 `@pixiv/three-vrm-animation`，房间需包�
 
 ## 9. 已知限制
 
-* 没有抢话；没有镜头切换；没有入退场；只有 VRM；没有字幕烧录（`text` 仅记录）。
+* 没有抢话；没有入退场；只有 VRM；没有字幕烧录（`text` 仅记录）。镜头：**仅房间**（平面背景的镜头字段 → `E_SCENE_ROOM`）；滤镜只有 `blue-night` 一个预设，名牌不被滤镜处理。
+* 镜头：过渡必须在下一个关键帧前结束（无状态，不能被打断）；数字线性插值不走最短弧（yaw 170→−170 扫过 0）；`keepInside`（别钻出房间）只作用于绕站位点的轨道，`focus`/`follow` 平移之后相机可能进到墙里/家具里（编排方自己看一眼）；`focus` 只在地面 x/z 上跟人，不跟 `y`（坐着/上台阶的抬升）；`speaker` 模式不看台词内容，默认特写取房间自带 `half`（按竖屏调的，横屏偏紧：用 `speaker.shot` 放松，Arona 教室 640×360 里 `{zoom:1.6, lens:1.6, y:0.05}` 是到膝盖的中景，别的房间/画幅**待验证**）；`to:"camera"` 看的是 t 时刻的相机，镜头在动时即使说话人不动，头部也按 `trackMs` 做反应延迟的平均。
+* 滤镜：多用的显存没进门槛（见 3.6）；本机软渲染 640×360 的房间双人，加滤镜后耗时约 1.5 倍（~90 s → ~140 s，同一台机器、非严格对比）；3090 **待验证**。
 * look-at：只有头、颈、上身（spine/chest）在转，眼球只做水平跟随；`maxPitchDeg` 默认只有 10°，身高悬殊（大肥鱼看阿罗娜）时仰角会被限住，需要时调大；说话人/对象身体在 0.5 s 内转几百度（如 `move.yaw` 突变 150°）时，头会跟着目标走，角速度由 `trackMs` 限制但仍会比 `easeMs` 的设定快；`to:"camera"` 看的是页面相机位置（平面背景为固定相机，房间为 GLB 相机），不是"观众"的真实视线；同一场景里 `lookAt` 与一次性动作/VRMA 同时驱动 head 时是**叠加**（VRMA 上身层里有点头/挥手，头的最终朝向 = 动画 + 转头）。
 * GPU 路径没实测（只用 Mesa llvmpipe 验证了功能）；页面用的 WebGL 能力与 `/jobs` 页面相同，Chromium 参数沿用线上那一套。**每帧耗时的软渲染数字不能当 3090 数据**。
 * 名牌字体依赖 3090 的 Chromium 字体回退（部署后看一帧）；署名 drawtext 本机 ffmpeg 没有该滤镜，本机验证里是跳过的，**命令与 `/jobs` 逐字相同**，上线后必须看一帧署名条。

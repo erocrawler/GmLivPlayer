@@ -20,8 +20,9 @@ mapping is done by `tools/stage-host-layout.sh`, so `service/` and `player/` on 
 |---|---|---|
 | `server.mjs`, `bg3d-config.mjs` | `service/` | |
 | `scenes.mjs`, `scene-plan.mjs`, `audio-mix.mjs`, `vram-estimate.mjs` | `service/` | new (POST /scenes) |
-| `scene-core.mjs`, `scene-look.mjs` | **`service/` and `player/`** | pure modules used on both sides: `./scene-core.mjs` / `./scene-look.mjs` from service (`scene-plan.mjs`, `scenes.mjs`), `/scene-core.mjs` / `/scene-look.mjs` from the page. Missing in `service/` → the service does not start; missing in `player/` → every scene fails at once with `E_SCENE_PAGE_LOAD` (`/scene-look.mjs (HTTP 404)`) |
-| `render.html`, `fx.js`, `render-livliv.html` | `player/` | |
+| `fx-config.mjs` | `service/` | new (2026-12-02, camera + filter round): the `filter` field's checked reading, imported by `server.mjs` and `scene-plan.mjs`. Missing → **`server.mjs` does not start** (it imports it) |
+| `scene-core.mjs`, `scene-look.mjs`, `scene-camera.mjs` | **`service/` and `player/`** | pure modules used on both sides: `./scene-core.mjs` / `./scene-look.mjs` / `./scene-camera.mjs` from service (`scene-plan.mjs`, `scenes.mjs`), `/scene-core.mjs` / `/scene-look.mjs` / `/scene-camera.mjs` from the page. Missing in `service/` → the service does not start; missing in `player/` → every scene fails at once with `E_SCENE_PAGE_LOAD` (`/scene-look.mjs (HTTP 404)`) |
+| `render.html`, `fx.js`, `render-livliv.html` | `player/` | **`fx.js` now differs from the host's** (camera + filter round: it can serve several characters and take its sparkle clock from the page; `/jobs` output is bit-identical on the local software renderer, see below) |
 | `render-scene.html`, `scene-motion.mjs`, `scene-clips.mjs`, `scene-room.mjs` | `player/` | new (POST /scenes page) |
 | `live2d/render-live2d.html` | `player/render-live2d.html` | live2d is flattened into `player/` on the host |
 | `live2d/{Core,Framework,live2d-assets}/` | `player/{Core,Framework,live2d-assets}/` | byte-identical to the host today (see SYNC doc) |
@@ -32,11 +33,11 @@ Never in the repo and never touched by a deploy: `assets/`, `jobs/`, `browsers/`
 `player/dist-multi/` (the `vite build` output), `player/characters/*.livliv`, `player/Resources/` (Live2D models), `*.vrm`.
 
 `tools/stage-host-layout.sh <dir>` writes exactly the rows above (everything except the "not deployed" ones) into
-`<dir>/service` and `<dir>/player` (copies; `--link` for local dev). Its output line is the checklist: `staged 21 entries … (service/ 8, player/ 9+4)` —
-8 files in `service/` (`server.mjs bg3d-config.mjs scenes.mjs scene-plan.mjs audio-mix.mjs vram-estimate.mjs scene-core.mjs scene-look.mjs`), 9 in `player/`
-(`render.html fx.js render-livliv.html render-scene.html scene-core.mjs scene-motion.mjs scene-clips.mjs scene-room.mjs scene-look.mjs`) + `render-live2d.html` and
+`<dir>/service` and `<dir>/player` (copies; `--link` for local dev). Its output line is the checklist: `staged 24 entries … (service/ 10, player/ 10+4)` —
+10 files in `service/` (`server.mjs bg3d-config.mjs scenes.mjs scene-plan.mjs audio-mix.mjs vram-estimate.mjs fx-config.mjs scene-core.mjs scene-look.mjs scene-camera.mjs`), 10 in `player/`
+(`render.html fx.js render-livliv.html render-scene.html scene-core.mjs scene-motion.mjs scene-clips.mjs scene-room.mjs scene-look.mjs scene-camera.mjs`) + `render-live2d.html` and
 `Core/ Framework/ live2d-assets/`. Cross-check against `git diff --stat 9b2085c..HEAD -- render-service` (2026-12-02: 44 files; the ones above are the deployable subset,
-the rest is `docs/ examples/ test/ tools/ README.md`). Against the host (`984f8a8` = the host state) only `server.mjs` changes (+6/−2 lines) among the files the host already had; `render.html`, `fx.js`, `bg3d-config.mjs`, `render-livliv.html` and the Live2D files must be byte-identical.
+the rest is `docs/ examples/ test/ tools/ README.md`). Against the host (`984f8a8` = the host state) **`server.mjs` and `fx.js`** change among the files the host already had (`server.mjs`: the scenes hook + the shared `filter` reading; `fx.js`: see above); `render.html`, `bg3d-config.mjs`, `render-livliv.html` and the Live2D files must be byte-identical.
 
 ## supervisor / ROOT
 
@@ -49,22 +50,23 @@ see `docs/scenes.md` §7). Do not set `SHM_DIR`/`FFMPEG` unless intended.
 
 1. **Stage locally** (nothing leaves the machine yet):
    `tools/stage-host-layout.sh /tmp/arona-stage && for f in /tmp/arona-stage/service/*.mjs; do node --check $f; done`
-   and the tests: `bash tools/test.sh` (unit tests, **83 expected**, ~3 s). Optional, needs a Chromium + ffmpeg + the player's `node_modules`/`dist-multi`:
+   and the tests: `bash tools/test.sh` (unit tests, **113 expected**, ~3 s). Optional, needs a Chromium + ffmpeg + the player's `node_modules`/`dist-multi`:
    `bash tools/test.sh --fault` (real-browser fault injection, 5 cases; prints what is missing and exits 2 if the machine cannot run it).
 2. **Drift guard on the host (read-only)**: `md5sum service/server.mjs player/render.html player/fx.js service/bg3d-config.mjs`
-   must be `449de6db…`, `02f17dbe…`, `e6f28997…`, `400ada9e…` (the state recorded in SYNC-2026-12-01.md). If any differs, **stop**:
+   must be `449de6db…`, `02f17dbe…`, `e6f28997…`, `400ada9e…` (the state recorded in SYNC-2026-12-01.md; these are the files this deploy replaces or relies on, so they must still be the old ones). If any differs, **stop**:
    the host moved on after this sync — re-sync first, do not overwrite.
 3. **Preflight**: `GET /info` → `running:false`, `queued:0`; `df -h /workspace` (≥ 1500 MB free, the service's own gate);
    confirm `running:false queued:0` right before the restart — a restart kills the job in flight. (There is no quiet window: `SCENES_QUIET` defaults to off.)
 4. **Dry run**: `rsync -avcni --include='*.mjs' --exclude='*' /tmp/arona-stage/service/ root@HOST:/workspace/plana-render/service/`
    (and the same for `player/` with `--include='*.mjs' --include='*.html' --include='fx.js'`). Expect **only** the new scene files
-   and `server.mjs` to show up as changed. Anything else = stop and look.
-5. **Backup**: `cp -a service/server.mjs service/server.mjs.bak-before-scenes-$(date +%Y%m%dT%H%M%S)` (same convention as the
+   (`fx-config.mjs`, `scene-camera.mjs` included), `server.mjs` and `fx.js` to show up as changed. Anything else = stop and look.
+5. **Backup**: `cp -a service/server.mjs service/server.mjs.bak-before-scenes-$(date +%Y%m%dT%H%M%S)` and `cp -a player/fx.js player/fx.js.bak-before-scenes-$(date +%Y%m%dT%H%M%S)` (same convention as the
    existing `.bak-before-*` files).
-6. **Copy**: new files first (only referenced by the new `server.mjs`), then `server.mjs` as `server-new.mjs`; on the host
-   `…/node --check service/server-new.mjs && mv service/server-new.mjs service/server.mjs`.
+6. **Copy**: new files first (only referenced by the new `server.mjs`), then `fx.js`, then `server.mjs` as `server-new.mjs`; on the host
+   `…/node --check service/server-new.mjs && mv service/server-new.mjs service/server.mjs`. (`fx.js` is fetched by the `/jobs` page per job, so the new `fx.js` is live as soon as it is copied — keep the order: files, `fx.js`, `server.mjs`, restart in one go while idle.)
 7. **Restart** `supervisorctl restart arona-render` (~5 s; other services untouched).
 8. **Verify**: `supervisorctl status` RUNNING; `GET /info` 200 with `scenes` and unchanged old fields; a 2 s `/jobs` renders;
+   **a `/jobs` request with `filter:"blue-night"` (flat, and one with a bg3d room if the room is installed) renders and looks like before** (the one file shared with the old pipeline that changed is `fx.js`);
    `POST /scenes/validate` with `examples/duo-lookat.json` → 200; then one short real `/scenes` (solo, 3 s) and look at a frame; in the service log the run has a
    `scene-summary` start line and end line (`result:"ok"`, `freeVramBeforeMiB`/`freeVramAfterMiB` are real numbers on the 3090, `n/a` only when `nvidia-smi` is unreadable).
 
@@ -83,6 +85,12 @@ New job error codes (task state `error`): `E_SCENE_PAGE_LOAD` (a page file 404s 
 file), `E_SCENE_PAGE_CRASH` (the Chromium tab crashed). New validation behaviour (`E_SCENE_SCHEMA`, HTTP 400): `canvas.fps` must be a whole number; `actors[].pos.face` ∈ left/right/camera,
 `actors[].pos.plate` ∈ above/below. New log lines: `scene-summary {json}` at the start and end of every scene (grep it in the supervisor log of `arona-render`).
 
+## Camera + filter round (2026-12-02, local commits after `a1c6a96`, nothing pushed)
+
+New environment variables: **none.** New files: `scene-camera.mjs` (service/ **and** player/), `fx-config.mjs` (service/). Changed files the host already has: `server.mjs` (the `filter` reading moved to `fx-config.mjs`; answers
+unchanged, pinned by `test/scene-filter.test.mjs`), `fx.js` (see mapping table). New request fields and codes are listed in `docs/scenes.md` §3.5/§3.6/§4 (`camera.*`, `filter`; `E_SCENE_CAMERA_RANGE/_TIME/_TARGET`,
+`E_SCENE_FILTER`); `GET /info → scenes.camera` is now an object and `scenes.filter` is new. Local checks and the old-script comparison are in the last section.
+
 ## What changed before deploy (local commits after `2576c1b`, nothing pushed)
 
 S1 page-load guard (a missing page module now fails in ~2 s instead of after 181 s — measured), S2 ffmpeg/browser-close timeouts (queue is released), S3 stricter validation
@@ -99,8 +107,17 @@ S1 page-load guard (a missing page module now fails in ~2 s instead of after 181
 
 ## Rollback
 
-`mv service/server.mjs.bak-before-scenes-<ts> service/server.mjs && supervisorctl restart arona-render`. The new files can stay
-(unreferenced by the old `server.mjs`) or be removed. `/jobs` behaves identically before and after.
+`mv service/server.mjs.bak-before-scenes-<ts> service/server.mjs && mv player/fx.js.bak-before-scenes-<ts> player/fx.js && supervisorctl restart arona-render`. The new files can stay
+(unreferenced by the old `server.mjs`) or be removed (the old `fx.js` is the one the old pages expect; the new `fx.js` is backward compatible, so restoring only `server.mjs` also works). `/jobs` behaves identically before and after.
+
+## What was verified locally for the camera + filter round (2026-12-02, software GL, nothing on the 3090)
+
+* `bash tools/test.sh`: 113 tests pass (83 before this round + 30 new camera / filter / route / example tests); `--fault`: 5/5 cases pass (frame timeout, loop budget, broken VRM, page 404, hung ffmpeg).
+* Old scripts, old code (`a1c6a96`, a `git worktree`, removed afterwards) vs new, same assets, `idle:false`, 640×360 @ 12: `/scenes/validate` plans of all 13 old examples identical; flat scenes (duo-landscape, trio-lookat, news-duo-lookat, quad-portrait):
+  per-frame `sent`/`applied` identical and all decoded frames bit-identical (a cold first run of a freshly started server differed from later runs on the OLD code too — compare warm runs); room scenes (duo-room-walk, duo-room-walk-lookat):
+  `sent`/`applied` identical, pixels equal to the old code within the renderer's own run-to-run noise (mean abs diff ≈ 0.5 of 255 either way).
+* `/jobs` + `filter` (flat, and in the Arona room), old `fx.js` vs new: 25/25 decoded frames bit-identical each.
+* New examples rendered once each (camera moves, name plates follow, filter on): see the report of that session for the frame paths.
 
 ## What was verified locally (2026-12-01, software GL / llvmpipe, nothing on the 3090)
 
