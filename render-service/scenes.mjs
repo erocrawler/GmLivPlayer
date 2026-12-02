@@ -119,10 +119,15 @@ export function createScenes(d) {
   const withTimeout = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(err('E_SCENE_TIMEOUT', `${what} timed out after ${Math.round(ms / 1000)} s`)), ms); })]).finally(() => clearTimeout(t)); };
   const launchOptions = () => ({ ...(env.ARONA_CHROMIUM_PATH ? { executablePath: env.ARONA_CHROMIUM_PATH } : {}),
     args: env.ARONA_CHROMIUM_ARGS ? env.ARONA_CHROMIUM_ARGS.split(/\s+/).filter(Boolean) : ['--use-gl=angle', '--use-angle=gl-egl', '--enable-gpu', '--ignore-gpu-blocklist', '--no-sandbox', '--disable-gpu-sandbox'] });
-  const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 24 }, (e, so, se) => (e ? reject(new Error(`${cmd}: ${String(se || e.message).slice(-300)}`)) : resolve(so))));
+  // ffmpeg (the final encode, the -filters probe) must not be able to hold the shared queue for ever: a hard timeout, then SIGKILL, then E_SCENE_TIMEOUT (the runner's finally cleans up and pump() moves on).
+  // Default 300 s: measured on a 4-core ARM box, libx264 crf 20 encodes 600 frames of 1280x720 in 7.4 s (~80 fps); the largest accepted scene (1800 frames, 2.2 MP) is then ~1 min, so 300 s is ~5x headroom for a busy host
+  // while still bounded. Tune with SCENE_FFMPEG_TIMEOUT_S (seconds, may be fractional).
+  const ffmpegTimeoutMs = Math.round(+(env.SCENE_FFMPEG_TIMEOUT_S || 300) * 1000), closeTimeoutMs = +(env.SCENE_CLOSE_TIMEOUT_MS || 15000);
+  const run = (cmd, args, timeoutMs = ffmpegTimeoutMs) => new Promise((resolve, reject) => execFile(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 24, timeout: timeoutMs, killSignal: 'SIGKILL' }, (e, so, se) =>
+    (e ? reject(e.killed && !e.code ? err('E_SCENE_TIMEOUT', `ffmpeg timed out after ${+(timeoutMs / 1000).toFixed(1)} s and was killed`) : new Error(`${cmd}: ${String(se || e.message).slice(-300)}`)) : resolve(so))));
 
   let drawtextOk = null;
-  const hasDrawtext = async () => { if (drawtextOk === null) drawtextOk = /\bdrawtext\b/.test(await run(env.FFMPEG || 'ffmpeg', ['-hide_banner', '-filters']).catch(() => '')); return drawtextOk; };
+  const hasDrawtext = async () => { if (drawtextOk === null) drawtextOk = /\bdrawtext\b/.test(await run(env.FFMPEG || 'ffmpeg', ['-hide_banner', '-filters'], Math.min(ffmpegTimeoutMs, 20000)).catch(() => '')); return drawtextOk; };
 
   async function runScene(job) {
     const sc = job.scene, W = sc.canvas.width, H = sc.canvas.height, fps = sc.canvas.fps, n = sc.actors.length;
@@ -183,7 +188,7 @@ export function createScenes(d) {
       job.bytes = fs.statSync(out).size; ok = true;
     } catch (e) { job.errorCode = e.code || 'E_SCENE_LAYER_FAILED'; throw e; }
     finally {
-      if (browser) await browser.close().catch(() => {});
+      if (browser) await withTimeout(browser.close(), closeTimeoutMs, 'closing the browser').catch(() => { try { browser.process?.()?.kill('SIGKILL'); } catch {} });   // a browser that will not close must not hold the queue either
       fs.rmSync(fr, { recursive: true, force: true });
       if (!ok) fs.rmSync(dir, { recursive: true, force: true });   // a failed scene leaves nothing on the root disk
     }
