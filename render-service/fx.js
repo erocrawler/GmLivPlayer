@@ -212,16 +212,17 @@ export function installFx(body, W, H, cfgIn, hasRoom) {
   }
   const run = (mat, src, dst) => { mat.uniforms.tDiffuse.value = src.texture; quad.material = mat; renderer.setRenderTarget(dst); quad.render(renderer) }
   const focusPos = new THREE.Vector3(), camPos = new THREE.Vector3(), tmp = new THREE.Vector3(), dir = new THREE.Vector3(), cc = new THREE.Color()
-  const depthPasses = (scene, camera, vrm) => {
+  const depthPasses = (scene, camera, vrms) => {
     const sh = renderer.shadowMap.autoUpdate, ca = renderer.getClearAlpha(), bg = scene.background, ac = renderer.autoClear; renderer.getClearColor(cc)
     renderer.shadowMap.autoUpdate = false; scene.background = null; scene.overrideMaterial = depthMat; renderer.setClearColor(0x000000, 0)
-    if (!R.hidden) { R.hidden = []; const inVrm = o => { for (let n = o; n; n = n.parent) if (n === vrm.scene) return true; return false }   // see-through room parts (window glass) must not hide the sky
+    if (!R.hidden) { R.hidden = []; const inVrm = o => { for (let n = o; n; n = n.parent) if (vrms.some(v => n === v.scene)) return true; return false }   // see-through room parts (window glass) must not hide the sky
       scene.traverse(o => { if (o.isMesh && !inVrm(o)) { const ms = Array.isArray(o.material) ? o.material : [o.material]; if (ms.some(m => m && m.transparent)) R.hidden.push(o) } }); info.glass = R.hidden.length }
     const off = []; const hide = o => { if (o.visible) { o.visible = false; off.push(o) } }
     try {
       R.hidden.forEach(hide); renderer.setRenderTarget(R.depth); orig(scene, camera)
       let ok = false
-      for (let n = vrm.scene; n && n.parent; n = n.parent) { for (const s of n.parent.children) if (s !== n) hide(s); if (n.parent === scene) { ok = true; break } }   // only the character stays visible
+      const keep = new Set(); for (const v of vrms) for (let n = v.scene; n; n = n.parent) keep.add(n)     // the chain from each character up to the scene (one character: the old single chain)
+      for (const v of vrms) for (let n = v.scene; n && n.parent; n = n.parent) { for (const s of n.parent.children) if (!keep.has(s)) hide(s); if (n.parent === scene) { ok = true; break } }   // only the character(s) stay visible
       if (ok) { scene.overrideMaterial = maskMat; renderer.autoClear = false; try { orig(scene, camera) } finally { renderer.autoClear = ac } }
     } finally { off.forEach(o => { o.visible = true }); scene.overrideMaterial = null; scene.background = bg; renderer.setClearColor(cc, ca); renderer.shadowMap.autoUpdate = sh }
   }
@@ -231,12 +232,17 @@ export function installFx(body, W, H, cfgIn, hasRoom) {
     inFx = true
     try {
       renderer.setRenderTarget(R.scene); orig(scene, camera)          // the body may swap scene/camera objects (e.g. on load): never cache them
-      const vrm = body.getVRM?.(); let f = 1, charH = 1, zone = { near: 0, far: 0, soft: 0, gain: 1 }
-      if (hasRoom && vrm) {
-        depthPasses(scene, camera, vrm)
-        const n = vrm.humanoid?.getRawBoneNode?.('chest') || vrm.scene; n.getWorldPosition(focusPos); camera.getWorldPosition(camPos); camera.getWorldDirection(dir)
-        f = focusPos.sub(camPos).dot(dir)                              // distance along the view axis (what the depth buffer holds)
-        const hd = vrm.humanoid?.getRawBoneNode?.('head'); if (hd) charH = Math.max(0.3, hd.getWorldPosition(tmp).y - vrm.scene.getWorldPosition(focusPos).y)
+      // the character(s): /jobs has one (body.getVRM); a host with several (POST /scenes) offers body.getVRMs. Focus = the mean chest distance, charH = the tallest
+      const vrms = body.getVRMs ? body.getVRMs() : [body.getVRM?.()].filter(Boolean); let f = 1, charH = 1, zone = { near: 0, far: 0, soft: 0, gain: 1 }
+      if (hasRoom && vrms.length) {
+        depthPasses(scene, camera, vrms)
+        camera.getWorldPosition(camPos); camera.getWorldDirection(dir); f = 0; let ch = 0
+        for (const vrm of vrms) {
+          const n = vrm.humanoid?.getRawBoneNode?.('chest') || vrm.scene; n.getWorldPosition(focusPos)
+          f += focusPos.sub(camPos).dot(dir)                           // distance along the view axis (what the depth buffer holds)
+          const hd = vrm.humanoid?.getRawBoneNode?.('head'); ch = Math.max(ch, hd ? Math.max(0.3, hd.getWorldPosition(tmp).y - vrm.scene.getWorldPosition(focusPos).y) : 1)
+        }
+        f /= vrms.length; charH = ch
         info.focus = f; info.charH = charH
         // the sharp zone in file units: metres by the room's own scale, in proportion to how tall the character stands there
         const rc = body.roomConfig?.(), upm = rc?.unitsPerMeter || charH / 1.15, m = upm * ((rc?.stand?.characterHeightM || 1.35) / 1.35), d = P.dof
@@ -244,7 +250,7 @@ export function installFx(body, W, H, cfgIn, hasRoom) {
           zone = { near: d.zoneNearM * kRange * m, far, soft, gain: (far + e) / (e * e / (e + soft)) } }   // the same blur as the old curve `refM` behind the zone's far end
         info.dof = { unitsPerMeter: upm, range: charH * d.rangeFrac, ...zone, k: R.dof?.uniforms.k.value, maxc: R.dof?.uniforms.maxc.value, minc: R.dof?.uniforms.minc.value }
       }
-      const t = (info.frames || 0) / 24
+      const t = info.time !== undefined ? info.time : (info.frames || 0) / 24      // a host that renders frames out of order (POST /scenes) sets info.time itself: the sparkle drift must not depend on how many frames came before
       for (const k of ['pre', 'dof', 'dof2', 'fin']) if (R[k]) { const u = R[k].uniforms; u.near.value = camera.near; u.far.value = camera.far; u.time.value = t; if (u.focus) { u.focus.value = f; u.range.value = charH * P.dof.rangeFrac; u.zNear.value = zone.near; u.zFar.value = zone.far; u.soft.value = zone.soft; u.gain.value = zone.gain } }
       R.pre.uniforms.projInv.value.copy(camera.projectionMatrixInverse); R.pre.uniforms.camWorld.value.copy(camera.matrixWorld); R.fin.uniforms.charH.value = charH
       run(R.pre, R.scene, R.a); let cur = R.a

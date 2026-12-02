@@ -2,6 +2,7 @@
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process'; import { chromium } from 'playwright-core';
 import { checkBg3dConfig, roomView } from './bg3d-config.mjs';
+import { parseFilter as parseFilterShared } from './fx-config.mjs';   // the `filter` reading, shared with POST /scenes
 import { createScenes } from './scenes.mjs';   // POST /scenes (arona-scene/1): several VRM actors in one WebGL scene; /jobs is not touched by it
 const ROOT=process.env.RENDER_ROOT||'/workspace/plana-render', PLAYER=ROOT+'/player', ASSETS=ROOT+'/assets', JOBS=ROOT+'/jobs';
 const PORT=+(process.env.PORT||18189), INTERNAL=+(process.env.INTERNAL_PORT||18190);
@@ -333,14 +334,9 @@ function validate(b){
   // otherwise the service's plain presets
   let roomCfg=null; // read once here, because view and viewTimeline are resolved while the job is built; the checks of bg3d itself follow below
   if(b.bg3d&&typeof b.bg3d==='string'&&safeName(b.bg3d)&&/\.glb$/i.test(b.bg3d)&&fs.existsSync(bg3dGlb(b.bg3d))) roomCfg=readBg3dConfig(b.bg3d)||{};
-  // Optional post-processing filter (VRM only). "blue-night" or {preset, bloom, dof, dofRange, grade, outline, bgBlur, sparkle}: each strength is a
-  // multiplier of the preset (1 = preset, 0 = that effect off). Absent/null/false = the old pipeline, untouched.
-  const FILTERS=['blue-night'], FILTER_KEYS=['preset','bloom','dof','dofRange','grade','outline','bgBlur','sparkle'];
-  const parseFilter=f=>{ if(f===undefined||f===null||f===false) return null; const o=typeof f==='string'?{preset:f}:f;
-    if(!o||typeof o!=='object'||Array.isArray(o)) throw new Error('filter must be a preset name or an object');
-    for(const k of Object.keys(o)) if(!FILTER_KEYS.includes(k)) throw new Error(`unknown filter key "${k}" (have: ${FILTER_KEYS.join(', ')})`);
-    const preset=o.preset===undefined?'blue-night':o.preset; if(!FILTERS.includes(preset)) throw new Error(`unknown filter preset "${preset}" (have: ${FILTERS.join(', ')})`);
-    const r={preset}; for(const k of FILTER_KEYS.slice(1)) if(o[k]!==undefined) r[k]=num(o[k],1,0,2,`filter.${k}`); return r };
+  // Optional post-processing filter (VRM only): "blue-night" or {preset, bloom, dof, dofRange, grade, outline, bgBlur, sparkle}; the checked reading is shared
+  // with /scenes (fx-config.mjs). Absent/null/false = the old pipeline, untouched.
+  const parseFilter=f=>parseFilterShared(f,num);
   const MOVE_EASE=['linear','in','out','inout'];
   const parseMove=m=>{ if(m===undefined||m===null) return []; if(!Array.isArray(m)) throw new Error('move must be an array of {t, x, z, y, yaw}');
     const ks=m.slice(0,200).map(k=>{ if(!k||typeof k!=='object') throw new Error('move entries are {t, x, z, y, yaw}');

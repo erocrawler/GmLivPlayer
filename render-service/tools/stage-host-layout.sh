@@ -14,7 +14,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="${1:?usage: stage-host-layout.sh <dest-dir> [--link]}"; mode="${2:-}"
-service=(server.mjs bg3d-config.mjs scenes.mjs scene-plan.mjs audio-mix.mjs vram-estimate.mjs scene-core.mjs scene-look.mjs scene-camera.mjs)
+service=(server.mjs bg3d-config.mjs scenes.mjs scene-plan.mjs audio-mix.mjs vram-estimate.mjs fx-config.mjs scene-core.mjs scene-look.mjs scene-camera.mjs)
 player=(render.html fx.js render-livliv.html render-scene.html scene-core.mjs scene-motion.mjs scene-clips.mjs scene-room.mjs scene-look.mjs scene-camera.mjs)
 # live2d/ is flattened into player/ on the host: live2d/render-live2d.html -> player/render-live2d.html, live2d/{Core,Framework,live2d-assets}/ -> player/…
 mkdir -p "$dest/service" "$dest/player"
