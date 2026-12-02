@@ -69,6 +69,10 @@ test('quiet window: 08:55-09:30 China time answers 503 E_SCENE_QUIET_WINDOW with
   assert.equal(quietWait(null, at('09:00')), 0); assert.equal(parseQuiet(''), null); assert.equal(parseQuiet('nonsense'), null);
   const wrap = parseQuiet('23:30-00:30'); assert.ok(quietWait(wrap, at('23:45')) > 0); assert.ok(quietWait(wrap, at('00:10')) > 0); assert.equal(quietWait(wrap, at('12:00')), 0);
 });
+test('quiet window is OFF by default (no SCENES_QUIET): /info lists none and POST /scenes is never 503; an explicit value turns it on', async () => {
+  const off = await harness({ env: {} }); try { assert.equal(off.scenes.quiet, null); assert.deepEqual(off.scenes.info().quiet, []); const r = await call(off, 'POST', '/scenes', scene()); assert.equal(r.status, 202); } finally { off.close(); }
+  const on = await harness({ env: { SCENES_QUIET: '08:55-09:30' } }); try { assert.deepEqual(on.scenes.info().quiet, ['08:55-09:30 CST']); } finally { on.close(); }
+});
 test('quiet window through the route (uses the clock: forced via a window that covers every minute)', async () => {
   const h = await harness({ env: { SCENES_QUIET: '00:00-23:59' } }); try {
     const r = await call(h, 'POST', '/scenes', scene()); assert.equal(r.status, 503); assert.equal(r.body.code, 'E_SCENE_QUIET_WINDOW'); assert.ok(+r.headers['retry-after'] > 0); assert.equal(h.queue.length, 0);
