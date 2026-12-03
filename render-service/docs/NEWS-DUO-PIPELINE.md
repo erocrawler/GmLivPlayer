@@ -52,7 +52,7 @@
 - 变量缺一个就停，不要留空发出去。
 
 ### 步骤 3：调 hydrogen
-- 用 `gemini-api`（`/home/erocrawler/AstrBot/data/bin/gemini-api`），key 的位置问 duo 指定的那一把，**不要把 key 贴进群**。
+- 用 `gemini-api`（`/home/erocrawler/AstrBot/data/bin/gemini-api`），key **固定**：`/AstrBot/data/cmd_config.json` → `provider_sources` 里 `id=google_gemini` 的 `key` 列表，**取末四位是 `xyBg` 的那一把（duo 指定的收费 key），不要用列表第 0 个（末四位 DqqA，非收费）**；`export GEMINI_API_KEY=该值`，不打印、不贴群。key 没找到 = 停，告诉 duo。
 - 要求只返回一个 JSON 对象（格式见提示词）。把原始返回存成 `sp_raw.json` 留档。
 - 503 / 超时：等 20 秒重试，最多 2 次；还不行 → 停，贴报错给 duo。
 
@@ -66,7 +66,7 @@
 - `scene.actors` 与第 1 节固定事实一致（vrm、scale 不能被改）。
 
 ### 步骤 5：TTS（每句一个 WAV）
-- 用说话人对应的声线：阿罗娜 → 阿罗娜音色，普拉娜 → 普拉娜音色（qwen 克隆音，音色 ID 以 duo 指定的为准）。
+- 用说话人对应的声线：阿罗娜 → 阿罗娜音色，普拉娜 → 普拉娜音色（qwen 克隆音，**音色 ID 固定**：阿罗娜 `qwen-audio-3.0-tts-flash-arona-6a03132cb55d4e25915403d5518195da`，普拉娜 `qwen-audio-3.0-tts-flash-plana-2d67827f11d1435d88a8695b54380e78`；旧的 `plana-04df3b…` 不要用。ID 取自阿罗娜 12-03 的说明，我没有在 qwen 侧核实它们存在）。
 - 文本 = `lines[i].text` 原文，一个字不改。`tone` 只用于选 TTS 的语气参数（如果该声线支持），不支持就忽略。
 - 输出必须是 **16-bit PCM WAV**。**Genie-TTS 出来的 WAV 头是流式占位（时长会算成 67108 秒）**，要用 Python `wave` 重写头再传，或 `ffmpeg -i in.wav -c:a pcm_s16le out.wav`。
 - 单句时长 > 12 秒或 < 0.8 秒 → 当格式问题，回 hydrogen 重编（拆句/合并）。
