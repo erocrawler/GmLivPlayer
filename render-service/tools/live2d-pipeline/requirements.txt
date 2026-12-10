@@ -1,0 +1,8 @@
+# Core pipeline (build_live2d / compile_motions / make_config / validate_motions / render_* / check_hands).
+# py-moc3 needs Python >= 3.10 (3.12 is what this was developed and tested with).
+py-moc3>=0.1.0
+numpy>=1.26
+pillow>=10.0
+opencv-python-headless>=4.8
+# verify_purismcore.mjs needs Node >= 18 and nothing from npm.
+# Optional, NOT installed by pip: the `gemini-api` CLI (only for scripts/banana_call.sh and `check_hands.py --vlm`).

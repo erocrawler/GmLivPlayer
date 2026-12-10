@@ -1,0 +1,9 @@
+# Live2D generation data is local; prefer LIVE2D_WORK outside the checkout.
+/tools/live2d-pipeline/parts/
+/tools/live2d-pipeline/parts_*/
+/tools/live2d-pipeline/verify/
+/tools/live2d-pipeline/verify_*/
+/tools/live2d-pipeline/work_hands/
+/tools/live2d-pipeline/.venv/
+/tools/live2d-pipeline/**/*.raw.json
+/tools/live2d-pipeline/**/*.raw.json.err
