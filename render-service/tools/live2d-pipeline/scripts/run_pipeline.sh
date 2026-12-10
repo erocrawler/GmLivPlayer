@@ -19,7 +19,10 @@ ROOT="${LIVE2D_ROOT:-$(dirname "$HERE")}"
 PY="${LIVE2D_PY:-python3}"
 DIST=$("$PY" -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import charcfg; print(charcfg.DIST)' "$HERE")
 
-if (( prepare )); then "$PY" -B "$HERE/prepare_parts.py"; fi
+if (( prepare )); then
+  "$PY" -B "$HERE/prepare_parts.py"
+  "$PY" -B "$HERE/check_arm_geometry.py"
+fi
 "$PY" -B "$HERE/build_live2d.py"
 "$PY" -B "$ROOT/motion_lib/compile_motions.py" "$DIST"
 "$PY" -B "$HERE/make_config.py"

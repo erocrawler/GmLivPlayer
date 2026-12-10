@@ -23,6 +23,9 @@ from motion_lib.rig_contract import STANDARD_PARAMS  # noqa: E402
 PARTS_CLEAN = charcfg.CLEAN
 LANDMARKS_PATH = charcfg.LANDMARKS
 DIST = charcfg.DIST
+STEP_KEYS = [0.0, 0.24, 0.26, 1.0]
+GRADED_KEYS = [0.0, 0.5, 1.0]
+OUTFIT_KEYS = [0.0, 0.49, 0.51, 1.0]
 
 # Strict back-to-front draw order (48 drawables total)
 PART_SPECS = charcfg.PART_SPECS  # from configs/<char>.json (strict back-to-front draw order)
@@ -330,6 +333,15 @@ class MocBuilder:
         flags: int = 4,
     ) -> int:
         aidx = len(self.art_meshes)
+        gate = getattr(self, "outfit_gates", {}).get(aid)
+        if gate is not None:
+            # Outfit swap: the outfit parameter is appended as the LAST (slowest-varying) key dimension, stepped at 0.5
+            # so a fading-in outfit expression swaps the layers at once instead of cross-fading two half-transparent
+            # outfits. ops = opacity factor per outfit key.
+            gpid, shown_when_on = gate
+            ops = [0.0, 0.0, 1.0, 1.0] if shown_when_on else [1.0, 1.0, 0.0, 0.0]
+            param_keys = list(param_keys) + [(gpid, OUTFIT_KEYS)]
+            keyforms = [(kf[0] * op, kf[1], kf[2]) for op in ops for kf in keyforms]
         band_id = self.get_band(param_keys)
         self.art_meshes.append({
             "id": aid,
@@ -630,6 +642,21 @@ def main():
     for pid, vmin, vmax, vdef, _, disp in STANDARD_PARAMS:
         mb.add_parameter(pid, vmin, vmax, vdef)
         cdi_names[pid] = disp
+    # Outfit parameters (only for characters whose config declares outfits AND has their parts) - appended after the
+    # standard contract, so the standard parameter order is unchanged.
+    mb.outfit_gates = {}
+    part_names = {n for n, _, _ in PART_SPECS}
+    active_outfits = {}
+    for alias, od in charcfg.OUTFITS.items():
+        if not all(n in part_names for n in od.get("show", [])):
+            continue
+        mb.add_parameter(od["param"], 0.0, 1.0, 0.0)
+        cdi_names[od["param"]] = od.get("name", od["param"])
+        for n in od.get("hide", []):
+            mb.outfit_gates[n] = (od["param"], False)
+        for n in od.get("show", []):
+            mb.outfit_gates[n] = (od["param"], True)
+        active_outfits[alias] = od
 
     part_body = mb.add_part("PartBody", -1, 510.0)
     part_arms = mb.add_part("PartArms", part_body, 512.0)
@@ -658,9 +685,23 @@ def main():
         ],
     )
 
-    bw_bounds = box_to_model_bounds(bboxes["body_torso"], W, H, pad_px=40.0)
+    # Body warp covers the torso plus the parts that ride on it (jacket_front / torso_under), so all of them share one
+    # lattice and breathe/sway coherently.
+    _bw_box = list(bboxes["body_torso"])
+    for _extra in ("jacket_front", "torso_under"):
+        if _extra in bboxes and _extra in {n for n, _, _ in PART_SPECS}:
+            _eb = bboxes[_extra]
+            _bw_box = [min(_bw_box[0], _eb[0]), min(_bw_box[1], _eb[1]), max(_bw_box[2], _eb[2]), max(_bw_box[3], _eb[3])]
+    bw_bounds = box_to_model_bounds(_bw_box, W, H, pad_px=40.0)
     bw_dx = max(bw_bounds[2] - bw_bounds[0], 1e-6)
     bw_dy = max(bw_bounds[3] - bw_bounds[1], 1e-6)
+    # body_warp_delta() keeps using bw_bounds/bw_dx/bw_dy above. If the jacket wings follow the shoulders they swing
+    # outside that box, so the lattice itself (bw_lat_bounds) is widened in x only. body_warp_delta is linear in x,
+    # so bilinear interpolation on the wider lattice reproduces exactly the same deformation for every existing vertex.
+    bw_lat_bounds = bw_bounds
+    if "jacket_front" in {n for n, _, _ in PART_SPECS}:
+        _xpad = 160.0 / W
+        bw_lat_bounds = (bw_bounds[0] - _xpad, bw_bounds[1], bw_bounds[2] + _xpad, bw_bounds[3])
 
     def body_warp_delta(x: float, y: float, bx: float, by: float, br: float) -> tuple[float, float]:
         s = (x - bw_bounds[0]) / bw_dx
@@ -682,7 +723,7 @@ def main():
 
     # 2. Body WarpDeformer
     bw_rows, bw_cols = 6, 4
-    bw_grid = make_warp_grid(*bw_bounds, bw_rows, bw_cols)
+    bw_grid = make_warp_grid(*bw_lat_bounds, bw_rows, bw_cols)
     bw_kfs = []
     for br in (0.0, 1.0):
         for by in (-10.0, 0.0, 10.0):
@@ -897,10 +938,35 @@ def main():
         [(1.0, meshes["halo"]["do"], normalize_to_warp(meshes["halo"]["verts"], halo_bounds))],
     )
 
-    # 4c. Upper Arms (do=508, 509)
-    for side in ("R", "L"):
+    # 4b2. Shadow fill behind the upper arms (do=507), only shows where a raised arm uncovers the shoulder strip
+    if "torso_under" in meshes:
+        mb.add_art_mesh(
+            "torso_under",
+            part_body,
+            def_body_warp,
+            meshes["torso_under"]["uvs"],
+            meshes["torso_under"]["indices"],
+            [],
+            [(1.0, meshes["torso_under"]["do"], normalize_to_warp(meshes["torso_under"]["verts"], bw_lat_bounds))],
+        )
+
+    # 4b3. Outfit coatWorn: coat-interior fill behind the worn sleeves (do=507.5), body warp like torso_under
+    if "torso_worn_under" in meshes:
+        mb.add_art_mesh(
+            "torso_worn_under",
+            part_body,
+            def_body_warp,
+            meshes["torso_worn_under"]["uvs"],
+            meshes["torso_worn_under"]["indices"],
+            [],
+            [(1.0, meshes["torso_worn_under"]["do"], normalize_to_warp(meshes["torso_worn_under"]["verts"], bw_lat_bounds))],
+        )
+
+    # 4c. Upper Arms (do=508, 509; worn-coat sleeves 508.5 / 509.5 on the same shoulder deformers)
+    for side, aname in (("R", "arm_R_upper"), ("R", "arm_R_upper_worn"), ("L", "arm_L_upper"), ("L", "arm_L_upper_worn")):
+        if aname not in meshes:
+            continue
         ch = arm_chains[side]
-        aname = f"arm_{side}_upper"
         mb.add_art_mesh(
             aname,
             part_arms,
@@ -919,8 +985,74 @@ def main():
         meshes["body_torso"]["uvs"],
         meshes["body_torso"]["indices"],
         [],
-        [(1.0, meshes["body_torso"]["do"], normalize_to_warp(meshes["body_torso"]["verts"], bw_bounds))],
+        [(1.0, meshes["body_torso"]["do"], normalize_to_warp(meshes["body_torso"]["verts"], bw_lat_bounds))],
     )
+
+    # 4d1. Outfit coatWorn torso (do=510.2): same body warp / lattice as body_torso (breathing, sway)
+    if "torso_worn" in meshes:
+        mb.add_art_mesh(
+            "torso_worn",
+            part_body,
+            def_body_warp,
+            meshes["torso_worn"]["uvs"],
+            meshes["torso_worn"]["indices"],
+            [],
+            [(1.0, meshes["torso_worn"]["do"], normalize_to_warp(meshes["torso_worn"]["verts"], bw_lat_bounds))],
+        )
+
+    # 4d2. Jacket front / lapel wings (do=510.5): above the upper arms and the sailor top, same body warp as body_torso
+    # The outer wing of each lapel partially follows the same-side shoulder: every vertex is rotated about that
+    # shoulder pivot by w * (shoulder deformer angle), with w ramping from 0 at the collar/neckline (and at the lower
+    # panel that continues into body_torso) up to JACKET_FOLLOW at the wing tip. The mesh stays one piece, so the
+    # hinge just bends; the collar side is identical to the old rigid layer.
+    if "jacket_front" in meshes:
+        JACKET_FOLLOW = 0.45
+        jf_verts = meshes["jacket_front"]["verts"]
+        cx_px = float(landmarks["neck_pivot"][0])
+
+        def _smooth(u: float) -> float:
+            u = min(1.0, max(0.0, u))
+            return u * u * (3.0 - 2.0 * u)
+
+        def jacket_weight(px: float, py: float) -> tuple[str, float]:
+            side = "R" if px < cx_px else "L"
+            d = abs(px - cx_px)                     # distance from the centre line
+            hx = _smooth((d - 182.0) / (355.0 - 182.0))   # 0 inside x 650..1014 (neckline), 1 at the wing tips
+            vy = _smooth((1090.0 - py) / 90.0)      # 0 at the lower panel (y>=1090), 1 above y 1000
+            return side, JACKET_FOLLOW * hx * vy
+
+        jf_w = []
+        for mx, my in jf_verts:
+            px = mx * W + W * 0.5
+            py = H * 0.5 - my * W
+            jf_w.append(jacket_weight(px, py))
+
+        sh_keys = [-1.0, 0.0, 0.5, 1.0]
+        jf_kfs = []
+        for l_s in sh_keys:          # second param (L) outer
+            for r_s in sh_keys:      # first param (R) fastest
+                pts = []
+                for (mx, my), (side, w) in zip(jf_verts, jf_w):
+                    a_s = r_s if side == "R" else l_s
+                    sign = -1.0 if side == "R" else 1.0
+                    ang_full = sign * (-15.0) * (-a_s) if a_s < 0 else sign * 95.0 * a_s
+                    ang = math.radians(w * ang_full)
+                    ch = arm_chains[side]
+                    ox, oy = ch["sh_ox"], ch["sh_oy"]
+                    rx, ry = mx - ox, my - oy
+                    nx_ = ox + rx * math.cos(ang) - ry * math.sin(ang)
+                    ny_ = oy + rx * math.sin(ang) + ry * math.cos(ang) + w * 0.008 * max(0.0, a_s)
+                    pts.append((nx_, ny_))
+                jf_kfs.append((1.0, meshes["jacket_front"]["do"], normalize_to_warp(pts, bw_lat_bounds)))
+        mb.add_art_mesh(
+            "jacket_front",
+            part_body,
+            def_body_warp,
+            meshes["jacket_front"]["uvs"],
+            meshes["jacket_front"]["indices"],
+            [("ParamArmRShoulder", sh_keys), ("ParamArmLShoulder", sh_keys)],
+            jf_kfs,
+        )
 
     # 4e. Hands (do=511.5..512.6)
     for side in ("R", "L"):
@@ -1093,18 +1225,20 @@ def main():
 
         def sclera_kfs(nv, eg=eg, sn=s_name):
             out = []
-            for rel in (0.0, 1.0):
-                for jit in (0.0, 1.0):
-                    for hide in (0.0, 1.0):
+            for rel in GRADED_KEYS:
+                for jit in GRADED_KEYS:
+                    for hide in STEP_KEYS:
                         for eo in (0.0, 1.0):
-                            op = 0.0 if (eo < 0.5 or hide > 0.5) else 1.0
+                            op = 0.0 if (eo < 0.5 or hide > 0.25) else 1.0
                             if eo < 0.5:
                                 pts = [(x, eg["ey_close_y"]) for x, _ in nv]
-                            elif jit > 0.5:
-                                ycap = eg["ey_jit_y"]
+                            elif jit > 0.25:
+                                frac = 0.26 if jit < 0.75 else 0.44
+                                ycap = eg["ey_top_n"] - frac * eg["ey_h_n"]
                                 pts = [(x, min(y, ycap)) for x, y in nv]
-                            elif rel > 0.5:
-                                ycap = eg["ey_rel_y"]
+                            elif rel > 0.25:
+                                frac = 0.24 if rel < 0.75 else 0.40
+                                ycap = eg["ey_top_n"] - frac * eg["ey_h_n"]
                                 pts = [(x, min(y, ycap)) for x, y in nv]
                             else:
                                 pts = nv
@@ -1116,9 +1250,9 @@ def main():
             part_eyes,
             [
                 (open_pid, [0.0, 1.0]),
-                ("ParamEyeHide", [0.0, 1.0]),
-                ("ParamEyeJitome", [0.0, 1.0]),
-                ("ParamEyeRelaxed", [0.0, 1.0]),
+                ("ParamEyeHide", STEP_KEYS),
+                ("ParamEyeJitome", GRADED_KEYS),
+                ("ParamEyeRelaxed", GRADED_KEYS),
             ],
             sclera_kfs,
         )
@@ -1133,8 +1267,8 @@ def main():
 
         def iris_kfs(nv, iname=i_name):
             out = []
-            for hide in (0.0, 1.0):
-                op = 0.0 if hide > 0.5 else 1.0
+            for hide in STEP_KEYS:
+                op = 0.0 if hide > 0.25 else 1.0
                 for ey in (-1.0, 0.0, 1.0):
                     for ex in (-1.0, 0.0, 1.0):
                         out.append((op, meshes[iname]["do"], [(x + ex * sx_range, y + ey * sy_range) for x, y in nv]))
@@ -1143,7 +1277,7 @@ def main():
         add_face_mesh(
             i_name,
             part_eyes,
-            [("ParamEyeBallX", [-1.0, 0.0, 1.0]), ("ParamEyeBallY", [-1.0, 0.0, 1.0]), ("ParamEyeHide", [0.0, 1.0])],
+            [("ParamEyeBallX", [-1.0, 0.0, 1.0]), ("ParamEyeBallY", [-1.0, 0.0, 1.0]), ("ParamEyeHide", STEP_KEYS)],
             iris_kfs,
             masks=[s_name],
         )
@@ -1155,9 +1289,9 @@ def main():
 
         def star_kfs(nv, sname=st_name):
             out = []
-            for hide in (0.0, 1.0):
+            for hide in STEP_KEYS:
                 for star in (0.0, 1.0):
-                    op = 1.0 if (star > 0.5 and hide < 0.5) else 0.0
+                    op = 1.0 if (star > 0.5 and hide < 0.25) else 0.0
                     for ey in (-1.0, 0.0, 1.0):
                         for ex in (-1.0, 0.0, 1.0):
                             out.append((op, meshes[sname]["do"], [(x + ex * sx_range, y + ey * sy_range) for x, y in nv]))
@@ -1170,7 +1304,7 @@ def main():
                 ("ParamEyeBallX", [-1.0, 0.0, 1.0]),
                 ("ParamEyeBallY", [-1.0, 0.0, 1.0]),
                 ("ParamEyeStar", [0.0, 1.0]),
-                ("ParamEyeHide", [0.0, 1.0]),
+                ("ParamEyeHide", STEP_KEYS),
             ],
             star_kfs,
             masks=[s_name],
@@ -1184,16 +1318,16 @@ def main():
         def sad_kfs(nv, tname=ts_name):
             out = []
             for eo in (0.0, 1.0):
-                for hide in (0.0, 1.0):
+                for hide in STEP_KEYS:
                     for sad in (0.0, 1.0):
-                        op = 1.0 if (sad > 0.5 and hide < 0.5 and eo > 0.5) else 0.0
+                        op = 1.0 if (sad > 0.5 and hide < 0.25 and eo > 0.5) else 0.0
                         out.append((op, meshes[tname]["do"], nv))
             return out
 
         add_face_mesh(
             ts_name,
             part_eyes,
-            [("ParamEyeSad", [0.0, 1.0]), ("ParamEyeHide", [0.0, 1.0]), (open_pid, [0.0, 1.0])],
+            [("ParamEyeSad", [0.0, 1.0]), ("ParamEyeHide", STEP_KEYS), (open_pid, [0.0, 1.0])],
             sad_kfs,
         )
 
@@ -1203,20 +1337,20 @@ def main():
 
         def cry_kfs(nv, tname=tc_name):
             out = []
-            for hide in (0.0, 1.0):
+            for hide in STEP_KEYS:
                 for cry in (0.0, 1.0):
-                    op = 1.0 if (cry > 0.5 and hide < 0.5) else 0.0
+                    op = 1.0 if (cry > 0.5 and hide < 0.25) else 0.0
                     out.append((op, meshes[tname]["do"], nv))
             return out
 
         add_face_mesh(
             tc_name,
             part_eyes,
-            [("ParamEyeCry", [0.0, 1.0]), ("ParamEyeHide", [0.0, 1.0])],
+            [("ParamEyeCry", [0.0, 1.0]), ("ParamEyeHide", STEP_KEYS)],
             cry_kfs,
         )
 
-    # eye_*_lashes (538, 539)
+    # eye_*_lashes (538, 539): graded continuous [0, 0.5, 1] lid lowering for relaxed & jitome (zero double lashes)
     for side in ("L", "R"):
         l_name = f"eye_{side}_lashes"
         open_pid = f"ParamEye{side}Open"
@@ -1231,14 +1365,18 @@ def main():
         l_cx_n = 0.5 * (lx0_n + lx1_n)
         l_half_w = max(0.5 * (lx1_n - lx0_n), 1e-5)
 
-        def lashes_kfs(nv, cy=eg["ey_close_y"], cx=l_cx_n, hw=l_half_w, eh=eg["ey_h_n"], ln=l_name):
+        def lashes_kfs(nv, eg=eg, cx=l_cx_n, hw=l_half_w, ln=l_name):
+            cy = eg["ey_close_y"]
+            eh = eg["ey_h_n"]
+            eb = eg["ey_bot_n"]
+            et = eg["ey_top_n"]
             out = []
-            for rel in (0.0, 1.0):
-                for jit in (0.0, 1.0):
-                    for hide in (0.0, 1.0):
+            for rel in GRADED_KEYS:
+                for jit in GRADED_KEYS:
+                    for hide in STEP_KEYS:
                         for sm in (0.0, 1.0):
                             for eo in (0.0, 1.0):
-                                op = 0.0 if (hide > 0.5 or jit > 0.5 or rel > 0.5) else 1.0
+                                op = 0.0 if hide > 0.25 else 1.0
                                 pts = []
                                 for x, y in nv:
                                     u_eye = (x - cx) / hw
@@ -1247,6 +1385,23 @@ def main():
                                         curve_dir = 0.24 * eh if sm > 0.5 else -0.14 * eh
                                         target_y = cy + curve_dir * arch
                                         ny = target_y + (y - cy) * 0.14
+                                    elif jit > 0.25:
+                                        frac = 0.26 if jit < 0.75 else 0.44
+                                        y_jit = et - frac * eh
+                                        scale_jit = (y_jit - eb) / eh
+                                        y_n = (y - eb) / eh
+                                        y_sc = eb + (y - eb) * scale_jit
+                                        w_flat = max(0.0, min(1.0, (y_n - 0.30) / 0.45))
+                                        y_bar = y_jit + (y - et) * 0.35
+                                        ny = y_sc + (y_bar - y_sc) * ((0.35 if jit < 0.75 else 0.62) * w_flat)
+                                    elif rel > 0.25:
+                                        frac = 0.24 if rel < 0.75 else 0.40
+                                        y_rel = et - frac * eh
+                                        scale_rel = (y_rel - eb) / eh
+                                        y_n = (y - eb) / eh
+                                        y_sc = eb + (y - eb) * scale_rel
+                                        w_soft = max(0.0, min(1.0, (y_n - 0.35) / 0.45))
+                                        ny = y_sc + (y_rel - y_sc) * ((0.14 if rel < 0.75 else 0.24) * w_soft)
                                     else:
                                         ny = y + (0.08 * eh * arch if (sm > 0.5 and y < cy) else 0.0)
                                     pts.append((x, ny))
@@ -1259,59 +1414,23 @@ def main():
             [
                 (open_pid, [0.0, 1.0]),
                 (smile_pid, [0.0, 1.0]),
-                ("ParamEyeHide", [0.0, 1.0]),
-                ("ParamEyeJitome", [0.0, 1.0]),
-                ("ParamEyeRelaxed", [0.0, 1.0]),
+                ("ParamEyeHide", STEP_KEYS),
+                ("ParamEyeJitome", GRADED_KEYS),
+                ("ParamEyeRelaxed", GRADED_KEYS),
             ],
             lashes_kfs,
         )
 
-    # eye_*_relaxed (539.1, 539.2)
+    # eye_*_relaxed & eye_*_jitome: disabled (0 opacity) so eye_*_lashes deforms directly with zero ghosting
     for side in ("L", "R"):
         r_name = f"eye_{side}_relaxed"
-        open_pid = f"ParamEye{side}Open"
+        add_face_mesh(r_name, part_eyes, [], lambda nv, rn=r_name: [(0.0, meshes[rn]["do"], nv)])
 
-        def relaxed_kfs(nv, rn=r_name):
-            out = []
-            for eo in (0.0, 1.0):
-                for jit in (0.0, 1.0):
-                    for hide in (0.0, 1.0):
-                        for rel in (0.0, 1.0):
-                            op = 1.0 if (rel > 0.5 and hide < 0.5 and jit < 0.5 and eo > 0.5) else 0.0
-                            out.append((op, meshes[rn]["do"], nv))
-            return out
-
-        add_face_mesh(
-            r_name,
-            part_eyes,
-            [("ParamEyeRelaxed", [0.0, 1.0]), ("ParamEyeHide", [0.0, 1.0]), ("ParamEyeJitome", [0.0, 1.0]), (open_pid, [0.0, 1.0])],
-            relaxed_kfs,
-        )
-
-    # eye_*_jitome (539.3, 539.4)
     for side in ("L", "R"):
         j_name = f"eye_{side}_jitome"
-        open_pid = f"ParamEye{side}Open"
-        cy = eye_geom[side]["ey_close_y"]
+        add_face_mesh(j_name, part_eyes, [], lambda nv, jn=j_name: [(0.0, meshes[jn]["do"], nv)])
 
-        def jitome_kfs(nv, jn=j_name, c_y=cy):
-            out = []
-            for eo in (0.0, 1.0):
-                for hide in (0.0, 1.0):
-                    for jit in (0.0, 1.0):
-                        op = 1.0 if (jit > 0.5 and hide < 0.5) else 0.0
-                        pts = [(x, c_y + (y - c_y) * 0.12) for x, y in nv] if eo < 0.5 else nv
-                        out.append((op, meshes[jn]["do"], pts))
-            return out
-
-        add_face_mesh(
-            j_name,
-            part_eyes,
-            [("ParamEyeJitome", [0.0, 1.0]), ("ParamEyeHide", [0.0, 1.0]), (open_pid, [0.0, 1.0])],
-            jitome_kfs,
-        )
-
-    # eye_*_circle (539.5, 539.6) with subtle gaze shift
+    # eye_*_circle (539.5, 539.6) step-switched with subtle gaze shift
     for side in ("L", "R"):
         c_name = f"eye_{side}_circle"
 
@@ -1320,18 +1439,18 @@ def main():
             for ey in (-1.0, 0.0, 1.0):
                 for ex in (-1.0, 0.0, 1.0):
                     shifted = [(x + ex * sx_range * 0.35, y + ey * sy_range * 0.35) for x, y in nv]
-                    for circ in (0.0, 1.0):
-                        out.append((1.0 if circ > 0.5 else 0.0, meshes[cn]["do"], shifted))
+                    for circ in STEP_KEYS:
+                        out.append((1.0 if circ > 0.25 else 0.0, meshes[cn]["do"], shifted))
             return out
 
         add_face_mesh(
             c_name,
             part_eyes,
-            [("ParamEyeCircle", [0.0, 1.0]), ("ParamEyeBallX", [-1.0, 0.0, 1.0]), ("ParamEyeBallY", [-1.0, 0.0, 1.0])],
+            [("ParamEyeCircle", STEP_KEYS), ("ParamEyeBallX", [-1.0, 0.0, 1.0]), ("ParamEyeBallY", [-1.0, 0.0, 1.0])],
             circle_kfs,
         )
 
-    # Simple toggle eye overlays: smile_arc (539.7..539.8), hau (539.9..540.0), spiral (540.1..540.2)
+    # Step-switched eye overlays: smile_arc (539.7..539.8), hau (539.9..540.0), spiral (540.1..540.2)
     for stem, pid in (
         ("smile_arc", "ParamEyeSmileArc"),
         ("hau", "ParamEyeHau"),
@@ -1342,8 +1461,8 @@ def main():
             add_face_mesh(
                 ename,
                 part_eyes,
-                [(pid, [0.0, 1.0])],
-                lambda nv, en=ename: [(0.0, meshes[en]["do"], nv), (1.0, meshes[en]["do"], nv)],
+                [(pid, STEP_KEYS)],
+                lambda nv, en=ename: [(1.0 if v > 0.25 else 0.0, meshes[en]["do"], nv) for v in STEP_KEYS],
             )
 
     # Mouths: mouth_closed (542), mouth_wobble (542.5), mouth_open (543)
@@ -1356,10 +1475,10 @@ def main():
 
     def mouth_closed_kfs(nv):
         out = []
-        for wob in (0.0, 1.0):
+        for wob in STEP_KEYS:
             for mf in (-1.0, 0.0, 1.0):
                 for mo in (0.0, 0.25, 1.0):
-                    op = 1.0 if (mo < 0.1 and wob < 0.5) else 0.0
+                    op = 1.0 if (mo < 0.1 and wob < 0.25) else 0.0
                     sx_delta = 0.12 * max(0.0, mf) - 0.14 * max(0.0, -mf)
                     pts = []
                     for x, y in nv:
@@ -1375,22 +1494,22 @@ def main():
     add_face_mesh(
         "mouth_closed",
         part_mouth,
-        [("ParamMouthOpenY", [0.0, 0.25, 1.0]), ("ParamMouthForm", [-1.0, 0.0, 1.0]), ("ParamMouthWobble", [0.0, 1.0])],
+        [("ParamMouthOpenY", [0.0, 0.25, 1.0]), ("ParamMouthForm", [-1.0, 0.0, 1.0]), ("ParamMouthWobble", STEP_KEYS)],
         mouth_closed_kfs,
     )
 
     def mouth_wobble_kfs(nv):
         out = []
-        for wob in (0.0, 1.0):
+        for wob in STEP_KEYS:
             for mo in (0.0, 0.25, 1.0):
-                op = 1.0 if (mo < 0.1 and wob > 0.5) else 0.0
+                op = 1.0 if (mo < 0.1 and wob > 0.25) else 0.0
                 out.append((op, meshes["mouth_wobble"]["do"], nv))
         return out
 
     add_face_mesh(
         "mouth_wobble",
         part_mouth,
-        [("ParamMouthOpenY", [0.0, 0.25, 1.0]), ("ParamMouthWobble", [0.0, 1.0])],
+        [("ParamMouthOpenY", [0.0, 0.25, 1.0]), ("ParamMouthWobble", STEP_KEYS)],
         mouth_wobble_kfs,
     )
 
@@ -1550,6 +1669,13 @@ def main():
             encoding="utf-8",
         )
         exp_refs.append({"Name": eid, "File": f"expressions/{eid}.exp3.json"})
+    for alias, od in active_outfits.items():
+        (exp_dir / f"{alias}.exp3.json").write_text(
+            json.dumps({"Type": "Live2D Expression", "FadeInTime": 0.2, "FadeOutTime": 0.2,
+                        "Parameters": [{"Id": od["param"], "Value": 1.0, "Blend": "Overwrite"}]}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        exp_refs.append({"Name": alias, "File": f"expressions/{alias}.exp3.json"})
 
     # Clear stale motions so motion_lib/compile_motions.py owns them cleanly
     motions_dir = DIST / "motions"

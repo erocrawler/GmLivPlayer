@@ -74,3 +74,37 @@ test('rejects mixed backends, unknown models/cues and incompatible features expl
   issue(b => { b.canvas.width = 641; }, 'E_SCENE_SCHEMA', 'canvas');
   issue(b => { b.filter = 'blue-night'; }, 'E_SCENE_FILTER', 'filter');
 });
+
+test('enforces allowed Live2D expression weight tiers when expressionLevels are declared', () => {
+  const tierCaps = {
+    motions: [{ alias: 'nod' }],
+    expressions: ['hauEyes', 'relaxed', 'happy', 'shy'],
+    expressionLevels: { hauEyes: [0, 1], relaxed: [0, 0.5, 1], happy: [0, 0.5, 1], shy: [0, 0.5, 1] },
+  };
+  const tierCtx = { ...ctx, live2dCaps: n => ['Arona', 'Plana'].includes(n) ? tierCaps : null };
+
+  const base = () => {
+    const f = fixture();
+    f.timeline[1].expr = { shy: 0.5 };
+    return f;
+  };
+  const ok = base();
+  ok.actors[0].expr = { happy: 0.5 };
+  ok.timeline[0].expr = { hauEyes: 1 };
+  ok.timeline[1].expr = { relaxed: 0.5 };
+  ok.timeline[2].expr = { hauEyes: 0, relaxed: 1 };
+  assert.equal(validateScene(ok, tierCtx).scene.timeline[1].expr.relaxed, 0.5);
+
+  for (const [mutate, errPath, expectedList] of [
+    [b => { b.timeline[0].expr = { hauEyes: 0.5 }; }, 'timeline[0].expr.hauEyes', '[0, 1]'],
+    [b => { b.timeline[1].expr = { relaxed: 0.3 }; }, 'timeline[1].expr.relaxed', '[0, 0.5, 1]'],
+    [b => { b.actors[0].expr = { hauEyes: 0.25 }; }, 'actors[0].expr.hauEyes', '[0, 1]'],
+  ]) {
+    const b = base();
+    mutate(b);
+    assert.throws(
+      () => validateScene(b, tierCtx),
+      e => e instanceof SceneValidationError && e.errors.some(x => x.code === 'E_SCENE_SCHEMA' && x.path === errPath && x.message.includes(expectedList)),
+    );
+  }
+});
