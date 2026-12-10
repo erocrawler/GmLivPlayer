@@ -112,6 +112,16 @@ LivLiv Player 和 `.livliv` 格式是 LivLiv 独立做的，没有用 Live2D 的
 
 同一个 `/live/<id>` 页面背景透明，可以直接作为 OBS 的浏览器源。
 
+## 渲染服务（本分叉）
+
+本分叉新增 [`render-service/`](render-service/)，基于播放器的离线视频渲染器。它是一个 Node HTTP 服务，逐帧驱动无头 Chromium，再用 ffmpeg 把帧和音轨合成为 MP4。不属于 npm 包。
+
+- 一个 `POST /jobs` 背后有三种角色后端：**VRM**、**LivLiv** 和 **Live2D**（用自带的 PurismCore 渲染）。多角色同屏：`POST /scenes`。
+- Live2D 模型可以打包成 zip 上传（`PUT /live2d/<模型名>`），通过 API 查看和删除；单个动作也可以同样添加。预置的第三方模型受保护。
+- 从对齐的 RGBA 部件制作 Live2D 模型的参考流水线在 [`render-service/tools/live2d-pipeline/`](render-service/tools/live2d-pipeline/)。它是离线工具，不属于部署，生成的模型不在此提交。
+
+先看 [`render-service/README.md`](render-service/README.md)（接口、主机布局、部署和测试）。提交任务的 agent 或客户端看多角色场景指南 [`render-service/docs/AGENT-GUIDE.md`](render-service/docs/AGENT-GUIDE.md)。渲染服务需要 Chromium 和 ffmpeg 以及密钥文件中的共享密钥；不在浏览器里运行。
+
 ## 开发
 
 ```sh

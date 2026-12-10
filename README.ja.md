@@ -110,6 +110,16 @@ livliv.ai でのキャラクター制作には AI を使います。プレイヤ
 
 同じ `/live/<id>` ページは背景が透明なので、そのまま OBS のブラウザソースに使えます。
 
+## レンダーサービス（このフォーク）
+
+このフォークは [`render-service/`](render-service/) を追加しています。プレイヤーを利用したオフライン動画レンダラーです。Node HTTP サービスとしてヘッドレス Chromium をフレームごとに駆動し、ffmpeg でフレームと音声を MP4 にまとめます。npm パッケージには含まれません。
+
+- 1つの `POST /jobs` の背後に3種のキャラクターバックエンド：**VRM**、**LivLiv**、**Live2D**（同梱の PurismCore で描画）。複数キャラクターの同画面は `POST /scenes`。
+- Live2D モデルは zip でアップロードでき（`PUT /live2d/<モデル名>`）、API で確認・削除可能。個別のモーションも同様に追加できます。プリセットのサードパーティ製モデルは保護されています。
+- 整列済み RGBA パーツから Live2D モデルを作る参考パイプラインは [`render-service/tools/live2d-pipeline/`](render-service/tools/live2d-pipeline/) にあります。オフラインのツールで、デプロイの一部ではなく、生成したモデルはここにコミットしません。
+
+まず [`render-service/README.md`](render-service/README.md)（API、ホストレイアウト、デプロイ、テスト）をご覧ください。ジョブを投げるエージェントやクライアント向けには、複数キャラクターのシーンのガイド [`render-service/docs/AGENT-GUIDE.md`](render-service/docs/AGENT-GUIDE.md) があります。レンダーサービスには Chromium と ffmpeg、キーファイル内の共有シークレットが必要で、ブラウザ内では動きません。
+
 ## 開発
 
 ```sh
