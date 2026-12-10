@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'; import { chromium 
 import { checkBg3dConfig, roomView } from './bg3d-config.mjs';
 import { parseFilter as parseFilterShared } from './fx-config.mjs';   // the `filter` reading, shared with POST /scenes
 import { createScenes } from './scenes.mjs';   // POST /scenes (arona-scene/1): several VRM actors in one WebGL scene; /jobs is not touched by it
+import { checkMotion3, createLive2dModelRoutes } from './live2d-upload.mjs';
 const ROOT=process.env.RENDER_ROOT||'/workspace/plana-render', PLAYER=ROOT+'/player', ASSETS=ROOT+'/assets', JOBS=ROOT+'/jobs';
 const PORT=+(process.env.PORT||18189), INTERNAL=+(process.env.INTERNAL_PORT||18190);
 const KEY=fs.readFileSync(ROOT+'/.key','utf8').trim();
@@ -12,22 +13,21 @@ const NO_CHARACTERS=new Set(['p03']); // Pen: LivLiv holds no rights, never rend
 const CC_BY_NC_SA=new Set(['p01','p02']); // Kujira / Kujira Q: CC BY-NC-SA 4.0, attribution required
 const creditFor=id=>CC_BY_NC_SA.has(id)?'Kujira: 上善无形、ZipZipPipe (CC BY-NC-SA 4.0); model: LivLiv':'角色: LivLiv (livliv.ai)';
 const VRM_CREDIT={'BlueFatFish.vrm':'模型: 蓝色小肥鱼Deepseek by 木子恶魔 (非商用; 禁止再分发/修改)'};
-// Live2D (M4): models are PRE-PLACED under PLAYER/Resources/<name>/ (never
-// uploaded via the API — the service must not become a model distribution
-// point). Credit is fixed server-side per model and cannot be overridden or
-// disabled by the request (plan §1 acceptance 4). M0 final wording still
-// pending; this is the plan's draft credit.
+// Live2D: pre-placed models under PLAYER/Resources/<name>/ without `.uploaded_model.json`
+// (and anything in LIVE2D_CREDIT, e.g. DSGongpi) are protected against overwrite/delete (403).
+// Normalized model bundles can be uploaded/updated/deleted via /live2d/<model>. Credit is
+// fixed server-side per model (or validated config.credit) and cannot be overridden by jobs.
 const LIVE2D_CREDIT={DSGongpi:'模型: 大肥鱼 DeepSeek-chan by 神宫凉子 / 霓虹猫_NeonNeko（免费公皮，禁止再分发）'};
-const creditForLive2d=id=>LIVE2D_CREDIT[id]||`模型: ${id} (Live2D)`;
+const creditForLive2d=id=>{ if(LIVE2D_CREDIT[id]) return LIVE2D_CREDIT[id]; const c=live2dConfig(id)?.credit; return typeof c==='string'&&c&&c.length<=160&&!/[\u0000-\u001f]/.test(c)?c:`模型: ${id} (Live2D)` };
 const live2dDir=name=>`${PLAYER}/Resources/${name}`;
 const live2dModelFile=name=>`${live2dDir(name)}/${name}.model3.json`;
 const live2dConfig=name=>{ try{ return JSON.parse(fs.readFileSync(`${live2dDir(name)}/${name}.config.json`,'utf8')) }catch{ return null } };
 const live2dModels=()=>{ try{ return fs.readdirSync(`${PLAYER}/Resources`).filter(d=>{ try{ return fs.statSync(live2dModelFile(d)).isFile() }catch{ return false } }) }catch{ return [] } };
 // ---- Live2D motion upload/delete -------------------------------------------------------------
-// Only *motions* can be added through the API; nothing else under Resources/<model>/ is ever written.
-// A motion = motions/<alias>.motion3.json + an entry in <Model>.config.json "motions" (the render page
-// reads that alias table at load, model3.json is never touched). Motions added through the API are
-// recorded in Resources/<model>/.uploaded_motions.json; only those may be deleted/overwritten.
+// Motions can be added via PUT /live2d/<model>/motions/<alias>: motions/<alias>.motion3.json +
+// an entry in <Model>.config.json "motions" (the render page reads that alias table at load,
+// model3.json is never touched). Motions added through the API are recorded in
+// Resources/<model>/.uploaded_motions.json; only those may be deleted/overwritten via /motions/.
 const L2D_MOTION_MAX=2e6, L2D_UPLOAD_CAP=64, L2D_BAK_KEEP=5;
 const l2dSidecarFile=m=>`${live2dDir(m)}/.uploaded_motions.json`;
 const l2dSidecar=m=>{ try{ const o=JSON.parse(fs.readFileSync(l2dSidecarFile(m),'utf8')); return o&&typeof o==='object'&&!Array.isArray(o)?o:{} }catch{ return {} } };
@@ -36,36 +36,6 @@ const writeAtomic=(file,data)=>{ const tmp=`${file}.${process.pid}.tmp`; try{ fs
 function l2dKnownIds(model){ try{ const mj=JSON.parse(fs.readFileSync(live2dModelFile(model),'utf8')); const di=mj?.FileReferences?.DisplayInfo; if(typeof di!=='string') return null;
   const f=path.normalize(path.join(live2dDir(model),di)); if(!f.startsWith(live2dDir(model)+path.sep)) return null;
   const c=JSON.parse(fs.readFileSync(f,'utf8')); return { params:new Set((c.Parameters||[]).map(p=>p.Id)), parts:new Set((c.Parts||[]).map(p=>p.Id)) } }catch{ return null } }
-// Strict motion3.json check. Throws Error(message) => 400. Returns {meta, warnings}.
-function checkMotion3(text,known){
-  let m; try{ m=JSON.parse(text) }catch{ throw new Error('not valid JSON') }
-  const fin=x=>typeof x==='number'&&Number.isFinite(x);
-  if(!m||typeof m!=='object'||Array.isArray(m)||m.Version!==3) throw new Error('not a motion3.json (Version must be 3)');
-  const me=m.Meta; if(!me||typeof me!=='object'||Array.isArray(me)) throw new Error('Meta missing');
-  if(!fin(me.Duration)||me.Duration<=0||me.Duration>120) throw new Error('Meta.Duration must be a number in (0,120]');
-  if(!fin(me.Fps)||me.Fps<=0||me.Fps>240) throw new Error('Meta.Fps must be a number in (0,240]');
-  if(typeof me.Loop!=='boolean') throw new Error('Meta.Loop must be a boolean');
-  if(!Array.isArray(m.Curves)||!m.Curves.length||m.Curves.length>2000) throw new Error('Curves must be a non-empty array (<=2000)');
-  if(me.CurveCount!==m.Curves.length) throw new Error(`Meta.CurveCount (${me.CurveCount}) != Curves.length (${m.Curves.length})`);
-  let seg=0, pt=0; const unknown=new Set();
-  m.Curves.forEach((c,ci)=>{ const w=`Curves[${ci}]`;
-    if(!c||typeof c!=='object') throw new Error(`${w}: not an object`);
-    if(!['Parameter','PartOpacity','Model'].includes(c.Target)) throw new Error(`${w}.Target must be Parameter, PartOpacity or Model`);
-    if(typeof c.Id!=='string'||!c.Id||c.Id.length>128||/[\u0000-\u001f]/.test(c.Id)) throw new Error(`${w}.Id must be a non-empty string`);
-    const S=c.Segments; if(!Array.isArray(S)||S.length<2||S.length>200000||!S.every(fin)) throw new Error(`${w}.Segments must be an array of finite numbers (>=2)`);
-    pt++; let i=2; while(i<S.length){ const t=S[i]; seg++;
-      if(t===1){ if(i+7>S.length) throw new Error(`${w}.Segments: truncated bezier segment`); pt+=3; i+=7 }
-      else if(t===0||t===2||t===3){ if(i+3>S.length) throw new Error(`${w}.Segments: truncated segment`); pt+=1; i+=3 }
-      else throw new Error(`${w}.Segments: bad segment type ${t}`) }
-    if(known&&c.Target==='Parameter'&&!known.params.has(c.Id)) unknown.add(c.Id);
-    if(known&&c.Target==='PartOpacity'&&!known.parts.has(c.Id)) unknown.add(`part:${c.Id}`) });
-  // the Cubism loader sizes its arrays from these Meta counters, so they must be right
-  if(me.TotalSegmentCount!==seg) throw new Error(`Meta.TotalSegmentCount (${me.TotalSegmentCount}) != actual ${seg}`);
-  if(me.TotalPointCount!==pt) throw new Error(`Meta.TotalPointCount (${me.TotalPointCount}) != actual ${pt}`);
-  const warnings=[]; if(!known) warnings.push('could not read the model\'s .cdi3.json: curve ids not verified');
-  if(unknown.size) warnings.push(`curve ids not found in the model (ignored by the renderer): ${[...unknown].slice(0,20).join(', ')}${unknown.size>20?' ...':''}`);
-  return { meta:{duration:me.Duration,fps:me.Fps,loop:me.Loop,curves:m.Curves.length}, warnings };
-}
 // Handles /live2d/<model>/motions[/<alias>]: GET list, PUT upload (raw body = motion3.json), DELETE.
 async function live2dMotionRoute(req,res,u,parts){
   const model=parts[1], alias=parts[3], isItem=parts.length===4;
@@ -135,7 +105,8 @@ async function live2dMotionRoute(req,res,u,parts){
 // nothing about a model's capabilities is hardcoded here.
 const live2dCaps=name=>{ const cfg=live2dConfig(name); if(!cfg) return null;
   const up=l2dSidecar(name);
-  return { motions:Object.entries(cfg.motions||{}).map(([alias,v])=>({alias,loop:!!v.loop,uploaded:Object.hasOwn(up,alias)})),
+  return { uploaded:live2dModelRoutes.isUploadedModel(name),
+           motions:Object.entries(cfg.motions||{}).map(([alias,v])=>({alias,loop:!!v.loop,uploaded:Object.hasOwn(up,alias)})),
            expressions:Object.keys(cfg.expressions||{}),
            outfits:Array.isArray(cfg.outfits)?cfg.outfits.slice():[] };
 };
@@ -327,7 +298,7 @@ function envelope({x,rate}){ // the player's own mouth envelope (src/runtime/spe
   return t=>{ const f=t*100; if(f<0) return 0; const i=Math.floor(f), k=f-i; return (e2[i]??0)*(1-k)+(e2[i+1]??0)*k };
 }
 // ---- jobs ----
-const jobs=new Map(), queue=[]; let running=false;
+const jobs=new Map(), queue=[]; let running=false, activeJob=null;
 function validate(b){
   const num=(v,d,lo,hi,name)=>{ const x=v===undefined?d:+v; if(!Number.isFinite(x)||x<lo||x>hi) throw new Error(`${name} must be in [${lo}, ${hi}]`); return x };
   // a string view: with a bg3d room, one of THAT room's views (its <name>.bg.json; the room is data, none is known here);
@@ -491,14 +462,17 @@ async function runJob(job){
 }
 async function pump(){
   if(running) return; running=true;
-  while(queue.length){ const job=queue.shift(); job.state='running'; job.started=Date.now();
+  while(queue.length){ const job=queue.shift(); activeJob=job; job.state='running'; job.started=Date.now();
     try{ await (job.scene?scenes.runScene(job):runJob(job)); job.state='done' }catch(e){ job.state='error'; job.error=String(e.message||e); log('job',job.id,'failed:',job.error) }
+    finally{ activeJob=null }
     job.finished=Date.now(); log('job',job.id,job.state,job.renderSec??'',job.error??'');
     fs.rmSync(`${SHM}/${job.id}`,{recursive:true,force:true});
     const done=[...jobs.values()].filter(j=>j.finished).sort((a,b)=>b.finished-a.finished);
     for(const old of done.slice(KEEP_JOBS)){ jobs.delete(old.id); fs.rmSync(`${JOBS}/${old.id}`,{recursive:true,force:true}) } }
   running=false;
 }
+// ---- /live2d/<model> model bundle API ----
+const live2dModelRoutes=createLive2dModelRoutes({ ROOT, PLAYER, live2dDir, live2dModelFile, live2dConfig, live2dModels, live2dCaps, creditForLive2d, protectedModels:new Set(Object.keys(LIVE2D_CREDIT)), isModelBusy:m=>activeJob?.params?.live2d===m||queue.some(j=>j.params?.live2d===m), freeDiskMB, MIN_DISK_MB, json, log });
 // ---- /scenes (arona-scene/1) ----
 const scenes=createScenes({ASSETS,PLAYER,JOBS,SHM,INTERNAL,jobs,queue,pump,json,log,readWav,envelope,freeVramMiB,freeDiskMB,freeShmMB,chromium,FONT,vrmModels,vrmCaps,roomCaps:bg3dCaps,hasAnimation:n=>vrmaDuration(`${ASSETS}/anim/${n}`)!==null,vrmCredit:n=>VRM_CREDIT[n]||null,safeName,MIN_VRAM_MIB,MIN_DISK_MB,MIN_SHM_MB,MAX_PIXELS,MAX_FRAMES});
 // ---- public API ----
@@ -511,6 +485,7 @@ http.createServer(async(req,res)=>{
     if(req.method==='GET'&&u.pathname==='/info'){ const l2=live2dModels(); const vr=vrmModels(), lv=livlivCharacters();
       return json(res,200,{scenes:scenes.info(),filters:['blue-night'],freeVramMiB:freeVramMiB(),freeDiskMB:freeDiskMB(),freeShmMB:freeShmMB(),queued:queue.length,running,views:VIEWS,assets:Object.fromEntries(['vrm','audio','bg','anim','bg3d'].map(k=>[k,fs.readdirSync(`${ASSETS}/${k}`)])),animations:Object.fromEntries(animFiles().map(f=>[f,{duration:vrmaDuration(`${ASSETS}/anim/${f}`)}]).filter(([,v])=>v.duration!==null)),live2d:l2,live2dModels:Object.fromEntries(l2.map(m=>[m,live2dCaps(m)]).filter(([,c])=>c!==null)),bg3d:Object.fromEntries(bg3dRooms().map(f=>[f,bg3dCaps(f)]).filter(([,c])=>c!==null)),vrmModels:Object.fromEntries(vr.map(f=>[f,vrmCaps(`${ASSETS}/vrm/${f}`)]).filter(([,c])=>c!==null)),livlivModels:Object.fromEntries(lv.map(id=>[id,livlivCaps(id)]).filter(([,c])=>c!==null))}); }
     if(parts[0]==='live2d'&&parts[2]==='motions') return live2dMotionRoute(req,res,u,parts);
+    if(parts[0]==='live2d'&&parts.length===2) return await live2dModelRoutes.route(req,res,u,parts);
     if(req.method==='PUT'&&parts[0]==='assets'&&parts.length===3){
       const [,kind,name]=parts; if(!EXT[kind]||!safeName(name)||!EXT[kind].includes(path.extname(name).toLowerCase())) return json(res,400,{error:'bad kind/name/extension'});
       if(freeDiskMB()<MIN_DISK_MB) return json(res,507,{error:'disk low'});
