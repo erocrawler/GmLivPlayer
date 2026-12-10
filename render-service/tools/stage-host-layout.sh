@@ -14,7 +14,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="${1:?usage: stage-host-layout.sh <dest-dir> [--link]}"; mode="${2:-}"
-service=(server.mjs live2d-upload.mjs bg3d-config.mjs scenes.mjs scene-plan.mjs audio-mix.mjs vram-estimate.mjs fx-config.mjs scene-core.mjs scene-look.mjs scene-camera.mjs)
+service=(server.mjs live2d-upload.mjs bg3d-config.mjs scenes.mjs scene-plan.mjs scene-live2d-camera.mjs audio-mix.mjs vram-estimate.mjs fx-config.mjs scene-core.mjs scene-look.mjs scene-camera.mjs)
 player=(render.html fx.js render-livliv.html render-scene.html scene-core.mjs scene-motion.mjs scene-clips.mjs scene-room.mjs scene-look.mjs scene-camera.mjs)
 # live2d/ is flattened into player/ on the host: live2d/render-live2d.html -> player/render-live2d.html, live2d/{Core,Framework,live2d-assets}/ -> player/…
 mkdir -p "$dest/service" "$dest/player"
@@ -24,6 +24,7 @@ put() { # src dst
 }
 for f in "${service[@]}"; do put "$here/$f" "$dest/service/$f"; done
 for f in "${player[@]}"; do put "$here/$f" "$dest/player/$f"; done
-put "$here/live2d/render-live2d.html" "$dest/player/render-live2d.html"
+live2dPages=(render-live2d.html render-live2d-scene.html render-live2d-scene.mjs render-live2d-layer.html render-live2d-layer.mjs)
+for f in "${live2dPages[@]}"; do put "$here/live2d/$f" "$dest/player/$f"; done
 for d in Core Framework live2d-assets; do put "$here/live2d/$d" "$dest/player/$d"; done
-echo "staged $(( ${#service[@]} + ${#player[@]} + 4 )) entries into $dest (service/ ${#service[@]}, player/ ${#player[@]}+4)"
+echo "staged $(( ${#service[@]} + ${#player[@]} + ${#live2dPages[@]} + 3 )) entries into $dest (service/ ${#service[@]}, player/ ${#player[@]}+${#live2dPages[@]}+3)"

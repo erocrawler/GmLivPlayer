@@ -110,3 +110,20 @@ test('POST /scenes/validate with a filter echoes it; a bad one is E_SCENE_FILTER
     assert.deepEqual(info.filter.presets, ['blue-night']); assert.ok(info.filter.keys.includes('dofRange')); assert.equal(info.filter.strength.max, 2); assert.equal(info.camera.speaker.defaults.minShot, 0.8);
   } finally { h.close(); }
 });
+
+test('Live2D opts into /info discovery, queues distinct models and exposes flat-camera keys', async () => {
+  const h = await harness({ live2dCaps: n => n === 'Arona' || n === 'Plana' ? { motions: [{ alias: 'nod' }], expressions: ['happy'] } : null });
+  try {
+    assert.deepEqual(h.scenes.info().backends, ['vrm', 'live2d']);
+    const body = scene({ actors: [{ id: 'a', live2d: 'Arona' }, { id: 'b', live2d: 'Plana' }], camera2d: { mode: 'speaker' } });
+    const v = await call(h, 'POST', '/scenes/validate', body);
+    assert.equal(v.status, 200);
+    assert.equal(v.body.plan.backend, 'live2d');
+    assert.deepEqual(v.body.plan.camera2d.keys.map(k => k.focus), ['a', 'b', null]);
+    assert.equal(v.body.plan.vramGateMiB, 1254);
+    const r = await call(h, 'POST', '/scenes', body);
+    assert.equal(r.status, 202);
+    assert.deepEqual(r.body.actors, body.actors);
+    assert.equal(h.jobs.get(r.body.id).scene.backend, 'live2d');
+  } finally { h.close(); }
+});

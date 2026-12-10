@@ -3,7 +3,7 @@ import http from 'node:http'; import fs from 'node:fs'; import path from 'node:p
 import { execFileSync, spawnSync } from 'node:child_process'; import { chromium } from 'playwright-core';
 import { checkBg3dConfig, roomView } from './bg3d-config.mjs';
 import { parseFilter as parseFilterShared } from './fx-config.mjs';   // the `filter` reading, shared with POST /scenes
-import { createScenes } from './scenes.mjs';   // POST /scenes (arona-scene/1): several VRM actors in one WebGL scene; /jobs is not touched by it
+import { createScenes } from './scenes.mjs';   // POST /scenes (arona-scene/1): shared VRM scenes or composited Live2D actors; /jobs rendering is independent
 import { checkMotion3, createLive2dModelRoutes } from './live2d-upload.mjs';
 const ROOT=process.env.RENDER_ROOT||'/workspace/plana-render', PLAYER=ROOT+'/player', ASSETS=ROOT+'/assets', JOBS=ROOT+'/jobs';
 const PORT=+(process.env.PORT||18189), INTERNAL=+(process.env.INTERNAL_PORT||18190);
@@ -18,7 +18,7 @@ const VRM_CREDIT={'BlueFatFish.vrm':'模型: 蓝色小肥鱼Deepseek by 木子�
 // Normalized model bundles can be uploaded/updated/deleted via /live2d/<model>. Credit is
 // fixed server-side per model (or validated config.credit) and cannot be overridden by jobs.
 const LIVE2D_CREDIT={DSGongpi:'模型: 大肥鱼 DeepSeek-chan by 神宫凉子 / 霓虹猫_NeonNeko（免费公皮，禁止再分发）'};
-const creditForLive2d=id=>{ if(LIVE2D_CREDIT[id]) return LIVE2D_CREDIT[id]; const c=live2dConfig(id)?.credit; return typeof c==='string'&&c&&c.length<=160&&!/[\u0000-\u001f]/.test(c)?c:`模型: ${id} (Live2D)` };
+const creditForLive2d=id=>{ if(Object.hasOwn(LIVE2D_CREDIT,id)) return LIVE2D_CREDIT[id]; const c=live2dConfig(id)?.credit; return typeof c==='string'&&c&&c.length<=160&&!/[\u0000-\u001f]/.test(c)?c:`模型: ${id} (Live2D)` };
 const live2dDir=name=>`${PLAYER}/Resources/${name}`;
 const live2dModelFile=name=>`${live2dDir(name)}/${name}.model3.json`;
 const live2dConfig=name=>{ try{ return JSON.parse(fs.readFileSync(`${live2dDir(name)}/${name}.config.json`,'utf8')) }catch{ return null } };
@@ -51,6 +51,7 @@ async function live2dMotionRoute(req,res,u,parts){
     if(over) return json(res,413,{error:`motion file too large (max ${L2D_MOTION_MAX} bytes)`});
     body=Buffer.concat(chunks); if(!body.length) return json(res,400,{error:'empty body (send the motion3.json as the raw request body)'});
   }
+  if(m!=='GET'&&isLive2dBusy(model)) return json(res,409,{error:'model is in use by a queued or running render'});
   let cfgText; try{ cfgText=fs.readFileSync(cfgPath,'utf8') }catch{ return json(res,409,{error:'model has no config.json (alias table)'}) }
   let cfg; try{ cfg=JSON.parse(cfgText) }catch{ return json(res,500,{error:'config.json is not valid JSON'}) }
   if(!cfg||typeof cfg!=='object'||Array.isArray(cfg)) return json(res,500,{error:'config.json has an unexpected shape'});
@@ -471,10 +472,11 @@ async function pump(){
     for(const old of done.slice(KEEP_JOBS)){ jobs.delete(old.id); fs.rmSync(`${JOBS}/${old.id}`,{recursive:true,force:true}) } }
   running=false;
 }
+const isLive2dBusy=m=>activeJob?.params?.live2d===m||activeJob?.scene?.actors.some(a=>a.live2d===m)||queue.some(j=>j.params?.live2d===m||j.scene?.actors.some(a=>a.live2d===m));
 // ---- /live2d/<model> model bundle API ----
-const live2dModelRoutes=createLive2dModelRoutes({ ROOT, PLAYER, live2dDir, live2dModelFile, live2dConfig, live2dModels, live2dCaps, creditForLive2d, protectedModels:new Set(Object.keys(LIVE2D_CREDIT)), isModelBusy:m=>activeJob?.params?.live2d===m||queue.some(j=>j.params?.live2d===m), freeDiskMB, MIN_DISK_MB, json, log });
+const live2dModelRoutes=createLive2dModelRoutes({ ROOT, PLAYER, live2dDir, live2dModelFile, live2dConfig, live2dModels, live2dCaps, creditForLive2d, protectedModels:new Set(Object.keys(LIVE2D_CREDIT)), isModelBusy:isLive2dBusy, freeDiskMB, MIN_DISK_MB, json, log });
 // ---- /scenes (arona-scene/1) ----
-const scenes=createScenes({ASSETS,PLAYER,JOBS,SHM,INTERNAL,jobs,queue,pump,json,log,readWav,envelope,freeVramMiB,freeDiskMB,freeShmMB,chromium,FONT,vrmModels,vrmCaps,roomCaps:bg3dCaps,hasAnimation:n=>vrmaDuration(`${ASSETS}/anim/${n}`)!==null,vrmCredit:n=>VRM_CREDIT[n]||null,safeName,MIN_VRAM_MIB,MIN_DISK_MB,MIN_SHM_MB,MAX_PIXELS,MAX_FRAMES});
+const scenes=createScenes({ASSETS,PLAYER,JOBS,SHM,INTERNAL,jobs,queue,pump,json,log,readWav,envelope,freeVramMiB,freeDiskMB,freeShmMB,chromium,FONT,vrmModels,vrmCaps,live2dCaps:n=>fs.existsSync(live2dModelFile(n))?live2dCaps(n):null,live2dCredit:creditForLive2d,roomCaps:bg3dCaps,hasAnimation:n=>vrmaDuration(`${ASSETS}/anim/${n}`)!==null,vrmCredit:n=>VRM_CREDIT[n]||null,safeName,MIN_VRAM_MIB,MIN_DISK_MB,MIN_SHM_MB,MAX_PIXELS,MAX_FRAMES});
 // ---- public API ----
 const pub=j=>({id:j.id,state:j.state,character:j.params?.character,bg3d:j.params?.bg3d?.file,live2d:j.params?.live2d,filter:j.params?.filter||undefined,fxInfo:j.fxInfo,room:j.room?{stand:j.room.stand,facingY:j.room.facingY,floorY:j.room.floorY,unitsPerMeter:j.room.unitsPerMeter}:undefined,credit:j.params?.credit||undefined,progress:j.progress??0,frames:j.frames,videoSec:j.videoSec,renderSec:j.renderSec,renderer:j.renderer,bytes:j.bytes,error:j.error});
 http.createServer(async(req,res)=>{
