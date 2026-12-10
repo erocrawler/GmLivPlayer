@@ -6,7 +6,7 @@ duo 2026-12-11 要求早报改用 Live2D。**除渲染相关的几处外，其�
 
 | 步骤 | VRM 版 | Live2D 版 |
 |---|---|---|
-| 1 固定事实 | `arona_toon3c.vrm`/`plana_polandick.vrm`、3D 房间、`blue-night` 滤镜、全身动画、镜头视角 | 角色 `Arona` / `Plana`（剧本里 actor id 仍是 `arona`/`plana`）；平面背景 `#1c2636`；**没有房间、滤镜、全身动画、命名视角**；竖屏 720×1280、24 fps |
+| 1 固定事实 | `arona_toon3c.vrm`/`plana_polandick.vrm`、3D 房间、`blue-night` 滤镜、全身动画、镜头视角 | 角色 `Arona` / `Plana`（剧本里 actor id 仍是 `arona`/`plana`）；背景是渲染机 `assets/bg/classroom-flood.jpg`（积水教室，duo 2026-12-11 指定，转换脚本默认带上；该图不在仓库里，缺了就退回纯色 `#1c2636` 并在 warnings 里报告）；**没有 3D 房间、滤镜、全身动画、命名视角**；竖屏 720×1280、24 fps |
 | 2 变量 | `{{EXPRESSIONS_*}}`、`{{ACTIONS_*}}`、`{{INFO_ANIMATIONS}}`、`{{VIEWS}}`、`{{FILTER}}` 取 VRM 清单 | 表情/动作改取 `GET /info` → `live2dModels.Arona`、`live2dModels.Plana`（见 §2）；`{{INFO_ANIMATIONS}}`、`{{VIEWS}}` 填「无」，`{{FILTER}}` 填 `null`；system 提示词末尾追加 §3 的整段 |
 | 4 校验 | 表情/动作/anim/shot 逐项查 | 查：`expr` 的表情名在对应角色的 Live2D 清单里；`action` 在 Live2D 动作清单里或空。**不查** `anim`、`shot.view`（写了也会被转换脚本丢掉，不用退回） |
 | 7 编译 | `news_compile.py` → `scene.json` | `news_compile.py` 照旧出 `scene.json`（只作中间物），再用 `news_live2d.py` 转成 `scene-l2d.json`（§4），**后面全用 `scene-l2d.json`** |
@@ -43,7 +43,7 @@ python3 render-service/tools/news_live2d.py --scene scene.json --out scene-l2d.j
 # 输出一行 JSON：{"ok":true,"frames":..,"videoSec":..,"wideLines":[句号..],"camera2d":"manual|speaker","warnings":[..]}
 # {"ok":false,"errors":[…]}（退出码 2）→ 按 §6：贴原始报错给 duo，不要自己改 scene
 ```
-它做的事：角色换成 Live2D；去掉 VRM 专属字段；表情/动作按 `/info` 过滤并吸附权重档位；平面背景；镜头默认说话人特写（zoom 2.0，最后回全景）；有叠图卡的句子改全景（竖屏全景时两人头和名牌都在画面 40% 以下，而卡片在画面上方 5.5%–34.5%，不盖脸）；最后再 validate 一遍。`warnings` 只作记录，贴进回稿里即可，不用处理。`--wide-lines l3,l4` 可手动指定要全景的句子。
+它做的事：角色换成 Live2D；去掉 VRM 专属字段；表情/动作按 `/info` 过滤并吸附权重档位；平面背景（默认 `classroom-flood.jpg`，`--background-image ''` 可改纯色）；镜头默认说话人特写（zoom 2.0，最后回全景）；有叠图卡的句子改全景（竖屏全景时两人头和名牌都在画面 40% 以下，而卡片在画面上方 5.5%–34.5%，不盖脸）；最后再 validate 一遍。`warnings` 只作记录，贴进回稿里即可，不用处理。`--wide-lines l3,l4` 可手动指定要全景的句子。
 
 ## 5. 验收（在 §5 的基础上加）
 

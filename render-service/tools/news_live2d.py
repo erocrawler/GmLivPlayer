@@ -5,13 +5,14 @@
   1. 角色 arona/plana -> Live2D 模型 Arona/Plana；去掉 VRM 专属字段（vrm/scale/move/animations/filter/camera/3D 房间）。
   2. 表情、动作按 GET /info 的 live2dModels 过滤；表情权重吸附到该表情允许的档位（二值表情只收 0/1，其余 0/0.5/1），
      服装开关表情（outfits，如 coatDraped）一律丢弃——早报用默认服装。
-  3. 镜头：默认 camera2d 说话人特写（mode:speaker，outro:wide）。叠图卡的台词（来自 --screenplay 的 overlays，或 --wide-lines）
+  3. 背景：默认用渲染机上的 classroom-flood.jpg（积水教室，duo 2026-12-11 指定）；缺图时退回纯色并报 warning。
+  4. 镜头：默认 camera2d 说话人特写（mode:speaker，outro:wide）。叠图卡的台词（来自 --screenplay 的 overlays，或 --wide-lines）
      改用全景，避免卡片盖脸：先 /scenes/validate 取每句实际起止，再写手工 camera2d.keys。
-  4. 最后再 /scenes/validate 一遍；成功写出 --out，stdout 打一行 {"ok":true,...}；失败 {"ok":false,"errors":[...]}，退出码 2。
+  5. 最后再 /scenes/validate 一遍；成功写出 --out，stdout 打一行 {"ok":true,...}；失败 {"ok":false,"errors":[...]}，退出码 2。
 
 用法：
   python3 news_live2d.py --scene scene.json --out scene-l2d.json --base https://arona.gmgard.com --key-file <key> \
-      [--screenplay sp.json] [--wide-lines l3,l4] [--zoom 2.0] [--background '#1c2636']
+      [--screenplay sp.json] [--wide-lines l3,l4] [--zoom 2.0] [--background-image classroom-flood.jpg | --background-image '' --background '#1c2636']
 """
 import argparse, json, sys, urllib.request, urllib.error
 from copy import deepcopy
@@ -39,7 +40,7 @@ def snap(weight, levels):
     """吸附到允许档位里最近的一个（并列取高档）。"""
     return min(levels, key=lambda lv: (abs(lv - weight), -lv))
 
-def convert(scene, info, zoom, background):
+def convert(scene, info, zoom, background, bg_image=None):
     if scene.get('schema') != 'arona-scene/1' or not 1 <= len(scene.get('actors', [])) <= 2:
         raise ValueError('expected a compiled arona-scene/1 request with one or two actors')
     models = info.get('live2dModels') or {}
@@ -81,8 +82,12 @@ def convert(scene, info, zoom, background):
     for i, line in enumerate(sc['timeline']): cues(line, line['speaker'], 'line %d' % (i + 1))
     for field in ('camera', 'filter', 'highlight'):
         if sc.pop(field, None) is not None: warnings.append('scene: dropped %s (VRM only)' % field)
-    if sc.get('background', {}).get('bg3d'): warnings.append('scene: replaced the 3D room with a solid backdrop')
-    sc['background'] = {'color': background}
+    if sc.get('background', {}).get('bg3d'): warnings.append('scene: replaced the 3D room with the flat background')
+    have = (info.get('assets') or {}).get('bg') or []
+    if bg_image and bg_image in have: sc['background'] = {'image': bg_image}
+    else:
+        if bg_image: warnings.append('scene: background image %s is not on the renderer (/info assets.bg), using the solid colour' % bg_image)
+        sc['background'] = {'color': background}
     sc['layout'] = {'template': 'duo-lr' if len(sc['actors']) == 2 else 'solo'}
     sc['camera2d'] = {'mode': 'speaker', 'zoom': zoom, 'outro': 'wide'}
     return sc, warnings
@@ -121,13 +126,14 @@ def main():
     ap.add_argument('--base', default='http://127.0.0.1:27662'); ap.add_argument('--key-file', required=True)
     ap.add_argument('--screenplay'); ap.add_argument('--wide-lines')
     ap.add_argument('--zoom', type=float, default=2.0); ap.add_argument('--background', default='#1c2636')
+    ap.add_argument('--background-image', default='classroom-flood.jpg', help='file under /assets/bg on the renderer (see /info assets.bg); "" = solid colour only')
     a = ap.parse_args()
     key = open(a.key_file).read().strip()
     scene = json.load(open(a.scene, encoding='utf-8'))
     st, info = http(a.base, key, '/info')
     if st != 200: fail([{'message': '/info HTTP %d' % st}])
     if 'live2d' not in (info.get('scenes') or {}).get('backends', []): fail([{'message': 'renderer has no live2d scene backend'}])
-    try: sc, warnings = convert(scene, info, a.zoom, a.background)
+    try: sc, warnings = convert(scene, info, a.zoom, a.background, a.background_image or None)
     except (KeyError, TypeError, ValueError) as e: fail([{'message': str(e)}])
     wide = wide_indices(a, sc)
     st, v = http(a.base, key, '/scenes/validate', sc)
