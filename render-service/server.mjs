@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'; import { chromium 
 import { checkBg3dConfig, roomView } from './bg3d-config.mjs';
 import { parseFilter as parseFilterShared } from './fx-config.mjs';   // the `filter` reading, shared with POST /scenes
 import { createScenes } from './scenes.mjs';   // POST /scenes (arona-scene/1): shared VRM scenes or composited Live2D actors; /jobs rendering is independent
-import { checkMotion3, createLive2dModelRoutes } from './live2d-upload.mjs';
+import { checkMotion3, createLive2dModelRoutes, resolveExpressionLevels, isAllowedWeight } from './live2d-upload.mjs';
 const ROOT=process.env.RENDER_ROOT||'/workspace/plana-render', PLAYER=ROOT+'/player', ASSETS=ROOT+'/assets', JOBS=ROOT+'/jobs';
 const PORT=+(process.env.PORT||18189), INTERNAL=+(process.env.INTERNAL_PORT||18190);
 const KEY=fs.readFileSync(ROOT+'/.key','utf8').trim();
@@ -109,6 +109,7 @@ const live2dCaps=name=>{ const cfg=live2dConfig(name); if(!cfg) return null;
   return { uploaded:live2dModelRoutes.isUploadedModel(name),
            motions:Object.entries(cfg.motions||{}).map(([alias,v])=>({alias,loop:!!v.loop,uploaded:Object.hasOwn(up,alias)})),
            expressions:Object.keys(cfg.expressions||{}),
+           expressionLevels:resolveExpressionLevels(live2dDir(name),cfg),
            outfits:Array.isArray(cfg.outfits)?cfg.outfits.slice():[] };
 };
 // Actions every VRM/LivLiv character supports (validate() enforces exactly
@@ -371,8 +372,12 @@ function validate(b){
   if(j.live2d){
     if(!/^[A-Za-z0-9_-]{1,40}$/.test(j.live2d)||!fs.existsSync(live2dModelFile(j.live2d))) throw new Error('unknown live2d model');
     const cfg=live2dConfig(j.live2d), motions=cfg?.motions?Object.keys(cfg.motions):[], exprs=cfg?.expressions?Object.keys(cfg.expressions):[];
+    const exprLevels=cfg?resolveExpressionLevels(live2dDir(j.live2d),cfg):{};
     if(j.motion&&!motions.includes(j.motion)) throw new Error(`unknown live2d motion "${j.motion}" (have: ${motions.join(', ')})`);
-    for(const k of j.timeline) for(const id of Object.keys(k.e)) if(exprs.length&&!exprs.includes(id)) throw new Error(`unknown live2d expression "${id}" (have: ${exprs.join(', ')})`);
+    for(const k of j.timeline) for(const [id,w] of Object.entries(k.e)){
+      if(exprs.length&&!exprs.includes(id)) throw new Error(`unknown live2d expression "${id}" (have: ${exprs.join(', ')})`);
+      if(exprLevels[id]&&!isAllowedWeight(w,exprLevels[id])) throw new Error(`unsupported live2d expression weight ${w} for "${id}" (supported: [${exprLevels[id].join(', ')}])`);
+    }
     for(const a of j.actions) if(!motions.includes(a.name)) throw new Error(`unknown live2d motion "${a.name}" (have: ${motions.join(', ')})`);
     // Live2D is always portrait 9:16 (the render page frames the model that
     // way); derive height from width. Re-check pixels after the override.

@@ -46,3 +46,35 @@ bash "$P/tests/test_pipeline_clean_clone.sh"
 ## 素材与授权
 
 角色设定、参考图及模型贴图可能受第三方版权保护；示例配置与提示词不授予角色或素材使用权。请自行确认授权与署名要求。不要提交素材、角色模型/贴图、生成的验收图或 Banana 原始响应；仓库仅保留代码、配置、动作库、文档与合成输入生成器。
+
+### Oversized sleeves and half-worn coats
+
+For half-worn coats, generate the **inner uniform torso only** between the shoulder seams.
+Remove both sleeves and all outer jacket flaps hanging outside the ribcage or past the
+armpits. Keep the collar and tie aligned. If the design intentionally has a hanging
+coat panel or empty sleeve, generate it separately, not in the torso texture.
+See the [Plana-specific prompt](docs/agy_prompts.md#普拉娜半披外套专用替换上面的阿罗娜提示词).
+Generate complete upper (shoulder to elbow) and lower (elbow to wrist) sleeves, including
+material hidden by the coat in the reference. Extend and round the shoulder and elbow caps.
+
+`run_pipeline.sh --prepare` now runs the read-only arm QA after parts preparation and before
+compiling the model. To check existing parts only, run `scripts/check_arm_geometry.py` with
+the same `LIVE2D_CHAR` and `LIVE2D_WORK`. Review `arm-geometry.png` and `arm-geometry.json`
+in the verify directory. The torso-only panel catches baked-in sleeves; the 0°, 60°, and
+90° panels stress-test overlap. Torso overhang uses the armpit-to-elbow band by default
+(optional `tuning.arm_qa_chest_band: [y0,y1]`); skirt width is not included. Warnings never
+crop artwork. The previews rotate the existing arm pair about the shoulder with the elbow
+held at rest; final rig and motion renders are still needed.
+
+### Extra outfits (binary drawable swaps)
+
+A character config may declare `"outfits": {"<alias>": {"param": "ParamOutfitX", "name": "...", "hide": [parts], "show": [parts]}}`.
+`build_live2d.py` adds one extra parameter per outfit (appended after the 46 standard ones, default 0) and gates the listed
+parts' opacity by it (swap at 0.5, so a fading expression never shows two half-transparent outfits). An `<alias>.exp3.json`
+(Overwrite, value 1) is written and `make_config.py` lists the alias in `outfits` with levels `[0, 1]`, so a job switches it with
+an ordinary expression weight of `1`. Parts of a swapped outfit are normal `part_specs` entries bound to the same deformers
+(e.g. the worn upper sleeves ride `Def_Arm*Shoulder`). Characters without an `outfits` key are built exactly as before.
+
+Plana uses it for the coat: the **worn** coat is the default look; expression `coatDraped` (weight 1) switches back to the
+half-draped jacket (`jacket_front`/`torso_under`/draped upper arms/`body_torso`). `verify_purismcore.mjs` checks that each
+outfit's `show` parts are opaque and `hide` parts invisible at weight 1 and the reverse at neutral.

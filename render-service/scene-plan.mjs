@@ -125,7 +125,7 @@ export function validateScene(body, ctx) {
       else {
         const c = ctx.live2dCaps?.(a.live2d);
         if (!c) err('E_SCENE_ACTOR_MODEL', `${p}.live2d`, `unknown Live2D model "${a.live2d}"`);
-        else caps = { expressions: c.expressions, actions: c.motions.map(m => m.alias) };
+        else caps = { expressions: c.expressions, expressionLevels: c.expressionLevels, actions: c.motions.map(m => m.alias) };
       }
       for (const key of ['move', 'animations']) if (a[key] !== undefined)
         err('E_SCENE_SCHEMA', `${p}.${key}`, `${key} is not supported for Live2D; use model action aliases`);
@@ -436,6 +436,11 @@ function checkExpr(e, caps, path, err) {
   for (const [id, w] of Object.entries(e).slice(0, 20)) {
     if (!EXPR_RE.test(id) || (caps && !caps.expressions.includes(id))) { err('E_SCENE_EXPR_UNKNOWN', `${path}.${id}`, `unknown expression "${id}"${caps ? ` (have: ${caps.expressions.join(', ')})` : ''}`); continue; }
     if (typeof w !== 'number' || !Number.isFinite(w) || w < 0 || w > 1) { err('E_SCENE_SCHEMA', `${path}.${id}`, 'expression weight must be a number in [0, 1]'); continue; }
+    const levels = caps?.expressionLevels?.[id];
+    if (Array.isArray(levels) && !levels.some((v) => Math.abs(v - w) < 1e-6)) {
+      err('E_SCENE_SCHEMA', `${path}.${id}`, `unsupported expression weight ${w} for "${id}" (supported: [${levels.join(', ')}])`);
+      continue;
+    }
     out[id] = w;
   }
   return out;

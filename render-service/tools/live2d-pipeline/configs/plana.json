@@ -23,8 +23,32 @@
    ]
   ],
   [
+   "torso_under",
+   507.0,
+   [
+    6,
+    10
+   ]
+  ],
+  [
+   "torso_worn_under",
+   507.5,
+   [
+    8,
+    12
+   ]
+  ],
+  [
    "arm_R_upper",
    508.0,
+   [
+    6,
+    8
+   ]
+  ],
+  [
+   "arm_R_upper_worn",
+   508.5,
    [
     6,
     8
@@ -39,11 +63,35 @@
    ]
   ],
   [
+   "arm_L_upper_worn",
+   509.5,
+   [
+    6,
+    8
+   ]
+  ],
+  [
    "body_torso",
    510.0,
    [
     12,
     18
+   ]
+  ],
+  [
+   "torso_worn",
+   510.2,
+   [
+    12,
+    18
+   ]
+  ],
+  [
+   "jacket_front",
+   510.5,
+   [
+    24,
+    12
    ]
   ],
   [
@@ -459,5 +507,24 @@
  "motion_params": {
   "pointing_shoulder": 0.42,
   "pointing_elbow": 0.78
+ },
+ "outfits": {
+  "coatDraped": {
+   "param": "ParamOutfitCoatDrape",
+   "name": "Outfit Coat Draped",
+   "hide": [
+    "torso_worn_under",
+    "arm_R_upper_worn",
+    "arm_L_upper_worn",
+    "torso_worn"
+   ],
+   "show": [
+    "torso_under",
+    "arm_R_upper",
+    "arm_L_upper",
+    "body_torso",
+    "jacket_front"
+   ]
+  }
  }
 }

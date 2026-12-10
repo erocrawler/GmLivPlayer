@@ -259,6 +259,9 @@ async function main() {
     'ParamArmLShoulder', 'ParamArmLElbow', 'ParamHandLWrist', 'ParamHandLForm',
     'ParamHairFront', 'ParamHairSide', 'ParamHairBack', 'ParamHaloFloat',
   ];
+  // Outfit parameters (config "outfits") are appended after the standard contract by build_live2d.py
+  const OUTFITS = CFG.outfits || {};
+  for (const od of Object.values(OUTFITS)) expectedParams.push(od.param);
   const pIds = Array.from(model.parameters.ids);
   assert.deepEqual(pIds, expectedParams, `Parameter list mismatch (${pIds.length})`);
   const pDefaults = Array.from(model.parameters.defaultValues);
@@ -373,8 +376,19 @@ async function main() {
     expDefs[alias] = JSON.parse(fs.readFileSync(path.join(DIST, info.file), 'utf8'));
   }
   const expAliases = Object.keys(expDefs).sort();
-  assert.equal(expAliases.length, 20, `Expected 20 expressions in config, got ${expAliases.length}`);
-  console.log(`Loaded 20 expressions from ${NAME}.config.json:`, expAliases.join(', '));
+  const outfitAliases = Object.keys(CFG.outfits || {});
+  const N_EXPR = 20 + outfitAliases.length;
+  assert.equal(expAliases.length, N_EXPR, `Expected ${N_EXPR} expressions in config, got ${expAliases.length}`);
+  assert.deepEqual([...(cfg.outfits || [])].sort(), [...outfitAliases].sort(), 'config outfits list');
+  const binaryAliases = new Set(['hauEyes', 'surprised', 'roundEyes', 'smileEyes', 'spiralEyes', 'wobbleMouth', ...outfitAliases]);
+  for (const alias of expAliases) {
+    assert.deepEqual(
+      cfg.expressions[alias].levels,
+      binaryAliases.has(alias) ? [0, 1] : [0, 0.5, 1],
+      `${alias} expression levels`,
+    );
+  }
+  console.log(`Loaded ${N_EXPR} expressions from ${NAME}.config.json:`, expAliases.join(', '));
 
   // Evaluate EVERY expression individually (with forced auto-blink ParamEyeL/ROpen=1.0 simulation!)
   const evaluatedExprs = { neutral: neutralFrame };
@@ -383,6 +397,11 @@ async function main() {
   }
 
   // Strict semantic assertions on key requested expressions
+  // Outfit swaps: at weight 1 every "show" part is opaque and every "hide" part invisible; neutral is the reverse
+  for (const [alias, od] of Object.entries(CFG.outfits || {})) {
+    for (const n of od.show) { assert.equal(opOf(evaluatedExprs[alias], n), 1.0, `${alias}: ${n} shown`); assert.equal(opOf(neutralFrame, n), 0.0, `neutral: ${n} hidden`); }
+    for (const n of od.hide) { assert.equal(opOf(evaluatedExprs[alias], n), 0.0, `${alias}: ${n} hidden`); assert.equal(opOf(neutralFrame, n), 1.0, `neutral: ${n} shown`); }
+  }
   assert.equal(opOf(evaluatedExprs.surprised, 'eye_L_circle'), 1.0);
   assert.equal(opOf(evaluatedExprs.surprised, 'eye_R_circle'), 1.0);
   assert.equal(opOf(evaluatedExprs.surprised, 'eye_L_sclera'), 0.0);
@@ -398,9 +417,9 @@ async function main() {
   assert.equal(opOf(evaluatedExprs.starEyes, 'eye_L_sclera'), 1.0);
 
   for (const jAlias of ['jitome', 'jitomeEyes']) {
-    assert.equal(opOf(evaluatedExprs[jAlias], 'eye_L_jitome'), 1.0);
-    assert.equal(opOf(evaluatedExprs[jAlias], 'eye_R_jitome'), 1.0);
-    assert.equal(opOf(evaluatedExprs[jAlias], 'eye_L_lashes'), 0.0);
+    assert.equal(opOf(evaluatedExprs[jAlias], 'eye_L_lashes'), 1.0);
+    assert.equal(opOf(evaluatedExprs[jAlias], 'eye_R_lashes'), 1.0);
+    assert.equal(opOf(evaluatedExprs[jAlias], 'eye_L_jitome'), 0.0);
     assert.equal(opOf(evaluatedExprs[jAlias], 'eye_L_sclera'), 1.0);
   }
 
@@ -408,14 +427,47 @@ async function main() {
   assert.equal(opOf(evaluatedExprs.cry, 'eye_L_tears_cry'), 1.0);
   assert.equal(opOf(evaluatedExprs.cry, 'eye_L_tears_sad'), 1.0);
   assert.equal(opOf(evaluatedExprs.sad, 'eye_L_tears_sad'), 1.0);
-  assert.equal(opOf(evaluatedExprs.relaxed, 'eye_L_relaxed'), 1.0);
-  assert.equal(opOf(evaluatedExprs.relaxed, 'eye_L_lashes'), 0.0);
+  assert.equal(opOf(evaluatedExprs.relaxed, 'eye_L_lashes'), 1.0);
+  assert.equal(opOf(evaluatedExprs.relaxed, 'eye_R_lashes'), 1.0);
+  assert.equal(opOf(evaluatedExprs.relaxed, 'eye_L_relaxed'), 0.0);
 
   for (const [alias, layer] of [['smileEyes', 'eye_L_smile_arc'], ['hauEyes', 'eye_L_hau'], ['spiralEyes', 'eye_L_spiral']]) {
     assert.equal(opOf(evaluatedExprs[alias], layer), 1.0);
     assert.equal(opOf(evaluatedExprs[alias], 'eye_L_sclera'), 0.0);
     assert.equal(opOf(evaluatedExprs[alias], 'eye_L_iris'), 0.0);
     assert.equal(opOf(evaluatedExprs[alias], 'eye_L_lashes'), 0.0);
+  }
+
+  // Assert graded [0, 0.5, 1] expressions keep single crisp lashes at 0.5
+  for (const alias of ['relaxed', 'jitome']) {
+    const mid = evaluateExpressions(model, pIds, pDefaults, pMins, pMaxs, expDefs, { [alias]: 0.5 }, {});
+    assert.equal(opOf(mid, 'eye_L_lashes'), 1.0, `${alias} @0.5 eye_L_lashes`);
+    assert.equal(opOf(mid, 'eye_R_lashes'), 1.0, `${alias} @0.5 eye_R_lashes`);
+    assert.equal(opOf(mid, 'eye_L_relaxed'), 0.0, `${alias} @0.5 eye_L_relaxed`);
+    assert.equal(opOf(mid, 'eye_L_jitome'), 0.0, `${alias} @0.5 eye_L_jitome`);
+  }
+
+  // Assert binary step-switch [0, 0.24, 0.26, 1] swaps cleanly without ghosting
+  for (const [alias, overlay] of [['hauEyes', 'eye_L_hau'], ['surprised', 'eye_L_circle'], ['smileEyes', 'eye_L_smile_arc'], ['spiralEyes', 'eye_L_spiral']]) {
+    const off = evaluateExpressions(model, pIds, pDefaults, pMins, pMaxs, expDefs, { [alias]: 0.24 }, {});
+    assert.equal(opOf(off, 'eye_L_sclera'), 1.0, `${alias} @0.24 sclera`);
+    assert.equal(opOf(off, 'eye_L_lashes'), 1.0, `${alias} @0.24 lashes`);
+    assert.equal(opOf(off, overlay), 0.0, `${alias} @0.24 ${overlay}`);
+    for (const w of [0.26, 0.5]) {
+      const on = evaluateExpressions(model, pIds, pDefaults, pMins, pMaxs, expDefs, { [alias]: w }, {});
+      assert.equal(opOf(on, 'eye_L_sclera'), 0.0, `${alias} @${w} sclera`);
+      assert.equal(opOf(on, 'eye_L_iris'), 0.0, `${alias} @${w} iris`);
+      assert.equal(opOf(on, 'eye_L_lashes'), 0.0, `${alias} @${w} lashes`);
+      assert.equal(opOf(on, overlay), 1.0, `${alias} @${w} ${overlay}`);
+    }
+  }
+  const wobOff = evaluateExpressions(model, pIds, pDefaults, pMins, pMaxs, expDefs, { wobbleMouth: 0.24 }, {});
+  assert.equal(opOf(wobOff, 'mouth_closed'), 1.0);
+  assert.equal(opOf(wobOff, 'mouth_wobble'), 0.0);
+  for (const w of [0.26, 0.5]) {
+    const wobOn = evaluateExpressions(model, pIds, pDefaults, pMins, pMaxs, expDefs, { wobbleMouth: w }, {});
+    assert.equal(opOf(wobOn, 'mouth_closed'), 0.0, `wobbleMouth @${w} mouth_closed`);
+    assert.equal(opOf(wobOn, 'mouth_wobble'), 1.0, `wobbleMouth @${w} mouth_wobble`);
   }
 
   // Assert angry cheek puff actually widens head_face geometry significantly beyond neutral
@@ -444,7 +496,7 @@ async function main() {
   for (const [cname, weights, extras] of comboSpecs) {
     evaluatedCombos[cname] = evaluateExpressions(model, pIds, pDefaults, pMins, pMaxs, expDefs, weights, extras);
   }
-  console.log('All 20 expressions + 6 multi-expression/talking combos verified in PurismCore.');
+  console.log(`All ${N_EXPR} expressions + 6 multi-expression/talking combos verified in PurismCore.`);
 
   const posesSpec = [
     ['hand_wave_peak', sampleMotion(motions.hand_wave, 1.00)],

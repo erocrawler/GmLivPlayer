@@ -25,25 +25,36 @@ try {
 
   const aliases = { yaw: ['ParamAngleX', 'AngleX'], pitch: ['ParamAngleY', 'AngleY'],
     eye: ['ParamEyeBallX', 'EyeBallX'], eyeY: ['ParamEyeBallY', 'EyeBallY'], mouth: ['ParamMouthOpenY'] };
+  const BINARY_SWAP_PARAMS = ['ParamEyeHide', 'ParamEyeCircle', 'ParamEyeHau', 'ParamEyeSmileArc', 'ParamEyeSpiral', 'ParamMouthWobble'];
   const indices = new WeakMap(), baseUpdate = core.Model.prototype.update;
   core.Model.prototype.update = function () {
     if (!inStep) return baseUpdate.call(this);
     const p = this.parameters;
-    let idx = indices.get(this);
-    if (!idx) {
-      idx = Object.fromEntries(Object.entries(aliases).map(([k, ids]) => [k, ids.map((id) => p.ids.indexOf(id)).find((i) => i >= 0) ?? -1]));
-      indices.set(this, idx);
+    let meta = indices.get(this);
+    if (!meta) {
+      meta = {
+        turn: Object.fromEntries(Object.entries(aliases).map(([k, ids]) => [k, ids.map((id) => p.ids.indexOf(id)).find((i) => i >= 0) ?? -1])),
+        binary: BINARY_SWAP_PARAMS.map((id) => p.ids.indexOf(id)).filter((i) => i >= 0),
+      };
+      indices.set(this, meta);
+    }
+    // Snap binary art-eye/mouth swap parameters at 0.25 so even un-rebuilt .moc3 models
+    // switch crisply without mid-fade ghosting; graded facial params remain continuous.
+    const restored = [];
+    for (const bi of meta.binary) {
+      const value = p.values[bi];
+      const snapped = value >= 0.25 ? 1 : 0;
+      if (snapped !== value) { restored.push([bi, value]); p.values[bi] = snapped; }
     }
     // Overlay small 2D looks just for the Core evaluation. Never write back
     // into the motion queue or change the actual mouth curve on either actor.
-    const restored = [];
-    for (const [k, i] of Object.entries(idx)) {
+    for (const [k, i] of Object.entries(meta.turn)) {
       if (i < 0 || !turn?.[k]) continue;
       const value = p.values[i];
       const next = Math.min(p.maximumValues[i], Math.max(p.minimumValues[i], value + turn[k]));
       restored.push([i, value]); p.values[i] = next;
     }
-    lastPose = Object.fromEntries(Object.entries(idx).filter(([, i]) => i >= 0).map(([k, i]) => [k, +p.values[i].toFixed(4)]));
+    lastPose = Object.fromEntries(Object.entries(meta.turn).filter(([, i]) => i >= 0).map(([k, i]) => [k, +p.values[i].toFixed(4)]));
     try { return baseUpdate.call(this); }
     finally { for (const [i, value] of restored) p.values[i] = value; }
   };

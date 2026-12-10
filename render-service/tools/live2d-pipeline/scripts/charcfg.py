@@ -31,3 +31,6 @@ PART_SPECS = [(n, float(do), tuple(g)) for n, do, g in CFG["part_specs"]]
 HAS_HEADBAND = bool(CFG.get("accessories", {}).get("headband_ribbon", False))
 
 TUNING = CFG.get("tuning", {})
+# Outfits (binary drawable swaps): alias -> {"param": ParamId, "name": display, "hide": [parts], "show": [parts]}.
+# Each outfit becomes an extra model parameter (0 = default look) and an Overwrite expression <alias>.exp3.json.
+OUTFITS = CFG.get("outfits", {})
