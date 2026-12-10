@@ -408,9 +408,10 @@ test('security, zip safety, validation, disk, and cap rejections leave zero stra
   } finally { h.close(); }
 });
 
-test('real normalized Arona bundle uploads cleanly with exact counts and zero warnings', async () => {
-  const aronaDir = '/home/openclaw/.gemini/antigravity-cli/scratch/arona-live2d-proto/dist/Arona';
-  if (!fs.existsSync(aronaDir)) return;
+test('real normalized model bundle uploads cleanly with exact counts and zero warnings', async (t) => {
+  // Needs a real, already normalized bundle on disk (never committed to git): LIVE2D_TEST_BUNDLE=<dir of one model>.
+  const aronaDir = process.env.LIVE2D_TEST_BUNDLE;
+  if (!aronaDir || !fs.existsSync(aronaDir)) { t.skip('set LIVE2D_TEST_BUNDLE=<dir of a normalized Live2D bundle> to run'); return; }
 
   const entries = [];
   const walk = (dir) => {
