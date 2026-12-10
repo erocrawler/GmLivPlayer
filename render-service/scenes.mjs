@@ -3,6 +3,7 @@
 // lives in scene-plan.mjs / audio-mix.mjs / ./scene-core.mjs and is unit-tested in node.
 import fs from 'node:fs'; import crypto from 'node:crypto'; import { execFile } from 'node:child_process';
 import { validateScene, buildFramePlan, estimate, SceneValidationError, httpStatusFor, SCENE_LIMITS, CANVAS_PRESETS } from './scene-plan.mjs';
+import { vowelTrack as defaultVowelTrack } from './vowel-track.mjs';
 import { wavInfo, buildTracks, writeWav } from './audio-mix.mjs';
 import { layoutNames, LAYOUTS, SCENE_SCHEMA } from './scene-core.mjs';
 import { FILTERS, FILTER_KEYS, FILTER_STRENGTH } from './fx-config.mjs';
@@ -27,7 +28,7 @@ export function quietWait(q, now = new Date()) {
 }
 
 export function createScenes(d) {
-  const { ASSETS, PLAYER, JOBS, SHM, INTERNAL, jobs, queue, pump, json, log, readWav, envelope, freeVramMiB, freeDiskMB, freeShmMB, chromium, FONT, vrmModels, vrmCaps, vrmCredit, safeName,
+  const { ASSETS, PLAYER, JOBS, SHM, INTERNAL, jobs, queue, pump, json, log, readWav, envelope, vowelTrack = defaultVowelTrack, freeVramMiB, freeDiskMB, freeShmMB, chromium, FONT, vrmModels, vrmCaps, vrmCredit, safeName,
     MIN_VRAM_MIB, MIN_DISK_MB, MIN_SHM_MB, MAX_PIXELS, MAX_FRAMES } = d;
   const env = d.env || process.env;
   const quiet = parseQuiet(env.SCENES_QUIET || '');   // OFF by default (duo 2026-12-02: the only client is Arona); an explicit SCENES_QUIET="HH:MM-HH:MM" (China time) turns the window on
@@ -173,11 +174,14 @@ export function createScenes(d) {
       const shm = freeShmMB(); if (shm < MIN_SHM_MB) throw err('E_SCENE_RESOURCE', `insufficient free /dev/shm: ${shm} MB (need ${MIN_SHM_MB})`);
       // 1. audio: every line's samples onto its speaker's track and the mix; each speaker's mouth envelope comes from its own track
       const lines = sc.timeline.map((l) => { if (!l.audio) return { speaker: l.speaker, start: l.start }; const w = readWav(`${ASSETS}/audio/${l.audio}`); return { speaker: l.speaker, start: l.start, x: w.x, rate: w.rate }; });
-      const T = buildTracks(lines, sc.actors.map((a) => a.id), sc.speechDur + 0.05), envs = {};
-      for (const a of sc.actors) envs[a.id] = envelope({ x: T.tracks[a.id], rate: T.rate });
+      const T = buildTracks(lines, sc.actors.map((a) => a.id), sc.speechDur + 0.05), envs = {}, vowels = {};
+      for (const a of sc.actors) {
+        envs[a.id] = envelope({ x: T.tracks[a.id], rate: T.rate });
+        vowels[a.id] = vowelTrack({ x: T.tracks[a.id], rate: T.rate }, envs[a.id]);
+      }
       const mixPath = `${fr}/mix.wav`; writeWav(mixPath, T.mix, T.rate);
       job.warnings = [...(job.warnings || [])];
-      const plan = buildFramePlan(sc, envs), frames = plan.frames; job.frames = frames; job.videoSec = sc.videoSec;
+      const plan = buildFramePlan(sc, envs, vowels), frames = plan.frames; job.frames = frames; job.videoSec = sc.videoSec;
       // 2. the page
       const q = new URLSearchParams({ w: W, h: H }); if (sc.background.image) q.set('bg', `/assets/bg/${sc.background.image}`); else if (sc.background.color) q.set('bgc', sc.background.color);
       browser = await chromium.launch(launchOptions());
