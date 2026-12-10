@@ -176,7 +176,11 @@ test('every shipped example validates, rooms too; the camera / filter examples r
   const seen = {};
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
     const { scene } = validateScene(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')), ctx); seen[f] = scene;
-    const wantsCamera = /camera|speaker/.test(f), wantsFilter = /filter|camera/.test(f) && f !== 'duo-room-camera.json';
+    // The lookat-camera-filter fixture has only a fixed camera.view; that normalizes to scene.view.
+    const fixedView = f === 'duo-room-lookat-camera-filter.json';
+    const wantsCamera = !fixedView && /camera|speaker/.test(f);
+    const wantsFilter = /filter|camera/.test(f) && f !== 'duo-room-camera.json';
+    if (fixedView) assert.equal(scene.view.zoom, 2.1, `${f}: fixed view`);
     assert.equal(!!scene.camera, wantsCamera, `${f}: camera`); assert.equal(!!scene.filter, wantsFilter, `${f}: filter`);
   }
   assert.ok(Object.keys(seen).length >= 16);
