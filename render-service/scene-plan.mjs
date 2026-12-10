@@ -3,6 +3,7 @@
 import { SCENE_SCHEMA, FACES, LAYOUTS, layoutNames, orientationOf, resolveLayout, layoutProblems, activation, quantize, frameTime, frameCount,
   HIGHLIGHT_DEFAULTS, NAMEPLATE_DEFAULTS } from './scene-core.mjs';
 
+import { planLive2dCamera } from './scene-live2d-camera.mjs';
 import { roomView, VIEW_DEFAULTS } from './bg3d-config.mjs';
 import { parseFilter } from './fx-config.mjs';
 import { CAMERA_VIEW_KEYS, CAMERA_VIEW_RANGES, CAMERA_DEFAULTS, CAMERA_EASES, CAMERA_LIMITS, FOCUS_HEIGHT_RANGE, SPEAKER_DEFAULTS, SPEAKER_RANGES, SPEAKER_KEYS, makeState, speakerKeys, isDynamic } from './scene-camera.mjs';
@@ -19,6 +20,7 @@ const HTTP = { E_SCENE_QUIET_WINDOW: 503, E_SCENE_BUSY: 429, E_SCENE_RESOURCE: 5
 export const httpStatusFor = (code) => HTTP[code] || 400;
 
 const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
+const LIVE2D_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 const ID_RE = /^[a-z][a-z0-9_]{0,19}$/, HEX_RE = /^#[0-9a-fA-F]{6}$/, EXPR_RE = /^[A-Za-z0-9_]{1,40}$/;
 
 /** Check a request body against arona-scene/1. ctx: {vrmCaps(name)->{expressions,actions}|null, hasBg(name), audioInfo(name)->{dur,rate}|null (throws Error on a bad WAV),
@@ -31,7 +33,7 @@ export function validateScene(body, ctx) {
   if (!isObj(body)) { err('E_SCENE_SCHEMA', '', 'body must be a JSON object'); bail(); }
   const keysOk = (o, allowed, path) => { let ok = true; for (const k of Object.keys(o)) if (!allowed.includes(k)) { ok = false; err('E_SCENE_SCHEMA', path ? `${path}.${k}` : k, `unknown key "${k}"${path ? ` in ${path}` : ''} (have: ${allowed.join(', ')})`); } return ok; };
   const num = (v, d, lo, hi, path, code = 'E_SCENE_SCHEMA') => { const x = v === undefined ? d : v; if (typeof x !== 'number' || !Number.isFinite(x) || x < lo || x > hi) { err(code, path, `${path} must be a number in [${lo}, ${hi}]`); return d; } return x; };
-  keysOk(body, ['schema', 'canvas', 'pre', 'post', 'layout', 'background', 'actors', 'timeline', 'highlight', 'nameplate', 'camera', 'gain', 'lookAt', 'filter'], '');
+  keysOk(body, ['schema', 'canvas', 'pre', 'post', 'layout', 'background', 'actors', 'timeline', 'highlight', 'nameplate', 'camera', 'gain', 'lookAt', 'filter', 'camera2d'], '');
   if (body.schema !== SCENE_SCHEMA) err('E_SCENE_SCHEMA', 'schema', `schema must be "${SCENE_SCHEMA}"`);
 
   // ---- canvas ----
@@ -50,6 +52,16 @@ export function validateScene(body, ctx) {
       if (!Number.isInteger(canvas.fps)) { err('E_SCENE_SCHEMA', 'canvas.fps', 'canvas.fps must be a whole number in [1, 30] (e.g. 12 or 24)'); canvas.fps = 24; }
     } }
   const pre = num(body.pre, 0.6, 0, 10, 'pre'), post = num(body.post, 1, 0, 10, 'post'), gain = num(body.gain, 0.65, 0, 1, 'gain');
+
+  const live2d = Array.isArray(body.actors) && body.actors.some(a => isObj(a) && a.live2d !== undefined);
+  if (live2d) {
+    if (canvas.width % 2 || canvas.height % 2) err('E_SCENE_SCHEMA', 'canvas', 'Live2D scene width and height must be even for H.264');
+    if (body.actors.length > 2) err('E_SCENE_ACTOR_COUNT', 'actors', 'Live2D scenes support at most two actors');
+    if (body.background?.bg3d !== undefined || body.camera !== undefined)
+      err('E_SCENE_ROOM', body.camera !== undefined ? 'camera' : 'background.bg3d', 'Live2D scenes use flat backgrounds and camera2d');
+    if (body.filter !== undefined) err('E_SCENE_FILTER', 'filter', 'filters are not supported for Live2D scenes');
+  } else if (body.camera2d !== undefined) err('E_SCENE_ROOM', 'camera2d', 'camera2d is for Live2D scenes only');
+  bail();
 
   // ---- filter: the post-processing of /jobs (fx.js), same names / keys / strengths (fx-config.mjs); absent = none (the old pipeline) ----
   let filter = null;
@@ -100,14 +112,28 @@ export function validateScene(body, ctx) {
   else body.actors.forEach((a, i) => {
     const p = `actors[${i}]`;
     if (!isObj(a)) { err('E_SCENE_SCHEMA', p, 'actor must be an object'); return; }
-    keysOk(a, ['id', 'name', 'vrm', 'backend', 'slot', 'pos', 'face', 'scale', 'idle', 'expr', 'move', 'animations', 'actions', 'lookAt'], p);
+    keysOk(a, ['id', 'name', 'vrm', 'live2d', 'backend', 'slot', 'pos', 'face', 'scale', 'idle', 'expr', 'move', 'animations', 'actions', 'lookAt'], p);
     if (typeof a.id !== 'string' || !ID_RE.test(a.id)) err('E_SCENE_ACTOR_DUP', `${p}.id`, `actor id must match ${ID_RE}`);
     else if (seen.has(a.id)) err('E_SCENE_ACTOR_DUP', `${p}.id`, `duplicate actor id "${a.id}"`);
     else seen.add(a.id);
-    if (a.backend !== undefined && a.backend !== 'vrm') err('E_SCENE_BACKEND_MIX', `${p}.backend`, `same-scene rendering is VRM only (got backend "${a.backend}"); livliv/live2d actors are not supported in /scenes`);
     let caps = null;
-    if (typeof a.vrm !== 'string' || !ctx.safeName(a.vrm)) err('E_SCENE_ACTOR_MODEL', `${p}.vrm`, 'vrm must be a model file name from /info vrmModels (with the extension)');
-    else { caps = ctx.vrmCaps(a.vrm); if (!caps) err('E_SCENE_ACTOR_MODEL', `${p}.vrm`, `unknown vrm asset "${a.vrm}"`); }
+    if (live2d) {
+      if (a.vrm !== undefined || a.live2d === undefined || (a.backend !== undefined && a.backend !== 'live2d'))
+        err('E_SCENE_BACKEND_MIX', p, 'all actors in a Live2D scene must use live2d, without vrm');
+      else if (typeof a.live2d !== 'string' || !LIVE2D_MODEL_RE.test(a.live2d) || !ctx.safeName(a.live2d))
+        err('E_SCENE_ACTOR_MODEL', `${p}.live2d`, 'live2d must be a model name from /info live2dModels');
+      else {
+        const c = ctx.live2dCaps?.(a.live2d);
+        if (!c) err('E_SCENE_ACTOR_MODEL', `${p}.live2d`, `unknown Live2D model "${a.live2d}"`);
+        else caps = { expressions: c.expressions, actions: c.motions.map(m => m.alias) };
+      }
+      for (const key of ['move', 'animations']) if (a[key] !== undefined)
+        err('E_SCENE_SCHEMA', `${p}.${key}`, `${key} is not supported for Live2D; use model action aliases`);
+    } else {
+      if (a.backend !== undefined && a.backend !== 'vrm') err('E_SCENE_BACKEND_MIX', `${p}.backend`, 'use vrm or live2d consistently for all actors');
+      if (typeof a.vrm !== 'string' || !ctx.safeName(a.vrm)) err('E_SCENE_ACTOR_MODEL', `${p}.vrm`, 'vrm must be a model file name from /info vrmModels (with the extension)');
+      else { caps = ctx.vrmCaps(a.vrm); if (!caps) err('E_SCENE_ACTOR_MODEL', `${p}.vrm`, `unknown vrm asset "${a.vrm}"`); }
+    }
     if (a.name !== undefined && (typeof a.name !== 'string' || a.name.length > 24 || /[\u0000-\u001f]/.test(a.name))) err('E_SCENE_SCHEMA', `${p}.name`, 'name must be a string (<=24 chars, no control chars)');
     if (a.face !== undefined && !FACES.includes(a.face)) err('E_SCENE_SCHEMA', `${p}.face`, `face must be one of ${FACES.join(', ')}`);
     if (a.slot !== undefined && !Number.isInteger(a.slot)) err('E_SCENE_LAYOUT_SLOTS', `${p}.slot`, 'slot must be an integer (1 = leftmost)');
@@ -116,6 +142,7 @@ export function validateScene(body, ctx) {
       if (a.pos.plate !== undefined && !['above', 'below'].includes(a.pos.plate)) err('E_SCENE_SCHEMA', `${p}.pos.plate`, 'plate must be above or below'); } }
     const scale = a.scale === undefined ? undefined : num(a.scale, 1, 0.3, 2, `${p}.scale`);
     if (a.idle !== undefined && typeof a.idle !== 'boolean') err('E_SCENE_SCHEMA', `${p}.idle`, 'idle must be true or false');
+    if (live2d && a.idle === false) err('E_SCENE_SCHEMA', `${p}.idle`, 'the Live2D player requires its base idle loop');
     const expr = checkExpr(a.expr, caps, `${p}.expr`, err);
     const move = cues(a.move, `${p}.move`, ['x', 'y', 'z', 'yaw', 'ease', 'at'], (c, cp) => {
       const anchors = background.config?.anchors;
@@ -136,10 +163,10 @@ export function validateScene(body, ctx) {
     });
     const actions = cues(a.actions, `${p}.actions`, ['name'], (c, cp) => {
       if (typeof c.name !== 'string' || (caps && !caps.actions.includes(c.name)))
-        err('E_SCENE_MOTION_UNKNOWN', `${cp}.name`, 'unknown built-in action (see /info vrmModels)');
+        err('E_SCENE_MOTION_UNKNOWN', `${cp}.name`, 'unknown action (see /info model capabilities)');
       return { name: c.name };
     });
-    actors.push({ id: a.id, name: a.name ?? a.id, vrm: a.vrm, slot: a.slot, pos: a.pos, face: a.face, scale, idle: a.idle !== false, expr, caps, move, animations, actions, lookRaw: a.lookAt, idx: i });
+    actors.push({ id: a.id, name: a.name ?? a.id, vrm: a.vrm, live2d: a.live2d, slot: a.slot, pos: a.pos, face: a.face, scale, idle: a.idle !== false, expr, caps, move, animations, actions, lookRaw: a.lookAt, idx: i });
   });
   const byId = new Map(actors.map((a) => [a.id, a]));
 
@@ -389,13 +416,15 @@ export function validateScene(body, ctx) {
   }
   bail();
 
+  const camera2d = live2d ? planLive2dCamera(body.camera2d, byId, lines, err) : null;
+  bail();
   const speakersWithLines = new Set(lines.map((l) => l.speaker));
   for (const a of actors) if (!speakersWithLines.has(a.id)) warn('E_SCENE_ACTOR_SILENT', `actors.${a.id}`, `actor "${a.id}" has no lines (no speech track)`);
   const scene = {
     schema: SCENE_SCHEMA, canvas: { ...canvas, orientation }, pre, post, gain, background, layout: { template: tpl, orientation },
-    actors: actors.map((a) => ({ id: a.id, name: a.name, vrm: a.vrm, idle: a.idle, expr: a.expr, place: place[a.id], ...(lookOf.has(a.id) && { look: lookOf.get(a.id) }), ...(a.move.length && { move: a.move }), ...(a.animations.length && { animations: a.animations }), ...(a.actions.length && { actions: a.actions }) })),
+    actors: actors.map((a) => ({ id: a.id, name: a.name, ...(live2d ? { live2d: a.live2d } : { vrm: a.vrm }), idle: a.idle, expr: a.expr, place: place[a.id], ...(lookOf.has(a.id) && { look: lookOf.get(a.id) }), ...(a.move.length && { move: a.move }), ...(a.animations.length && { animations: a.animations }), ...(a.actions.length && { actions: a.actions }) })),
     timeline: lines.map((l) => ({ id: l.id, speaker: l.speaker, audio: l.audio, text: l.text, start: l.start, end: l.end, dur: l.dur, rate: l.rate, expr: l.expr, action: l.action, ...(l.to && { to: l.to }) })),
-    highlight, nameplate, ...(background.bg3d && { view }), ...(filter && { filter }), ...(camera && isDynamic(camera) && { camera: { mode: cameraMode, base: camera.base, keys: camera.keys, ...(camera.focusHeight !== undefined && { focusHeight: camera.focusHeight }) } }), speechDur, frames, videoSec: +videoSec.toFixed(3),
+    highlight, nameplate, ...(live2d && { backend: 'live2d' }), ...(camera2d && { camera2d }), ...(background.bg3d && { view }), ...(filter && { filter }), ...(camera && isDynamic(camera) && { camera: { mode: cameraMode, base: camera.base, keys: camera.keys, ...(camera.focusHeight !== undefined && { focusHeight: camera.focusHeight }) } }), speechDur, frames, videoSec: +videoSec.toFixed(3),
   };
   return { scene, warnings };
 }
@@ -451,7 +480,7 @@ export function buildFramePlan(scene, envelopes) {
 /** Rough numbers for /scenes/validate. Software-rendered runs are 10-100x slower and say nothing about the 3090.
  *  vram: {modelMiB(vrmFile) -> MiB, fixedMiB} — per-model sizes come from vram-estimate.mjs (file-based, x0.6..x1.5). */
 export function estimate(scene, vram = { modelMiB: () => 400, fixedMiB: 120 }) {
-  const n = scene.actors.length, models = scene.actors.map((a) => vram.modelMiB(a.vrm));
-  return { frames: scene.frames, videoSec: scene.videoSec, estSec: Math.round(7 + 20 + scene.frames * (0.065 + 0.012 * (n - 1))), estVramMiB: Math.round(vram.fixedMiB + models.reduce((s, x) => s + x, 0)),
-    note: 'estSec extrapolates /jobs logs (0.056-0.076 s/frame single actor) and estVramMiB comes from the VRM files (x0.6..x1.5); neither is a measurement of /scenes on the 3090' };
+  const n = scene.actors.length, models = scene.actors.map((a) => vram.modelMiB(a.vrm, a.live2d));
+  return { frames: scene.frames, videoSec: scene.videoSec, ...(scene.backend !== 'live2d' && { estSec: Math.round(7 + 20 + scene.frames * (0.065 + 0.012 * (n - 1))) }), estVramMiB: Math.round(vram.fixedMiB + models.reduce((s, x) => s + x, 0)),
+    note: scene.backend === 'live2d' ? 'estVramMiB uses a conservative per-actor allowance; no Live2D GPU render-time measurement yet' : 'estSec extrapolates /jobs logs (0.056-0.076 s/frame single actor) and estVramMiB comes from the VRM files (x0.6..x1.5); neither is a measurement of /scenes on the 3090' };
 }

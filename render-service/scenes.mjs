@@ -1,4 +1,4 @@
-// scenes: POST /scenes — several VRM characters in ONE WebGL scene (one Chromium, one renderer, one camera), arona-scene/1.
+// scenes: POST /scenes — a shared VRM scene or composited Live2D actor layers, arona-scene/1.
 // Mounted by server.mjs through createScenes(deps); /jobs is untouched. Everything not tied to the server's internals
 // lives in scene-plan.mjs / audio-mix.mjs / ./scene-core.mjs and is unit-tested in node.
 import fs from 'node:fs'; import crypto from 'node:crypto'; import { execFile } from 'node:child_process';
@@ -36,6 +36,8 @@ export function createScenes(d) {
   const maxActors = Math.min(SCENE_LIMITS.maxActors, +(env.SCENES_MAX_ACTORS || SCENE_LIMITS.maxActors));
   const FIXED = +(env.SCENES_VRAM_FIXED_MIB ?? 120), MARGIN = +(env.SCENES_VRAM_MARGIN_MIB ?? 750);
   const modelMiB = d.modelMiB || ((vrm) => estimateCached(`${ASSETS}/vrm/${vrm}`)?.modelMiB ?? 400);   // an unreadable file counts as a big one
+  const live2dMiB = d.live2dMiB || (() => 192); // conservative per actor including the atlas and a separate rendering context
+  const estimateModel = (vrm, live2d) => live2d ? live2dMiB(live2d) : modelMiB(vrm);
   const roomMiB = (scene) => {
     const { bg3d, config, lights } = scene.background;
     if (!bg3d) return 0;
@@ -47,11 +49,12 @@ export function createScenes(d) {
     return Math.ceil(128 + (model?.modelMiB ?? 200) + (maps + buffer) / 2**20);
   };
   const vramFor = (scene) => {
-    const room = roomMiB(scene), models = scene.actors.map((a) => modelMiB(a.vrm)), need = sceneVramMiB(models, FIXED + room);
+    const room = roomMiB(scene), models = scene.actors.map((a) => estimateModel(a.vrm, a.live2d)), need = sceneVramMiB(models, FIXED + room);
     return { need, gate: gateMiB(MIN_VRAM_MIB, need, MARGIN), room };
   };
   const ctx = {
     vrmCaps: (n) => { try { return fs.existsSync(`${ASSETS}/vrm/${n}`) ? vrmCaps(`${ASSETS}/vrm/${n}`) : null; } catch { return null; } },
+    live2dCaps: d.live2dCaps,
     hasBg: (n) => fs.existsSync(`${ASSETS}/bg/${n}`),
     audioInfo: (n) => (fs.existsSync(`${ASSETS}/audio/${n}`) ? wavInfo(`${ASSETS}/audio/${n}`) : null),
     safeName, roomCaps: d.roomCaps, hasAnimation: d.hasAnimation, limits: { maxFrames: MAX_FRAMES, maxPixels: MAX_PIXELS, maxActors },
@@ -59,23 +62,26 @@ export function createScenes(d) {
   const err = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 
   function info() {
-    return { schema: SCENE_SCHEMA, enabled: true, backends: ['vrm'], maxActors, maxLines: SCENE_LIMITS.maxLines, maxFrames: MAX_FRAMES, maxPixels: MAX_PIXELS,
+    return { schema: SCENE_SCHEMA, enabled: true, backends: d.live2dCaps ? ['vrm', 'live2d'] : ['vrm'], maxActors, maxLines: SCENE_LIMITS.maxLines, maxFrames: MAX_FRAMES, maxPixels: MAX_PIXELS,
       layouts: Object.fromEntries(layoutNames().map((n) => [n, { slots: { landscape: LAYOUTS[n].landscape.length, portrait: LAYOUTS[n].portrait.length }, doc: LAYOUTS[n].doc }])),
       canvasPresets: CANVAS_PRESETS, overlap: 'unsupported',
       camera: { modes: ['fixed', 'speaker'], roomOnly: 'every camera view / move needs background.bg3d; a flat layout has one fixed camera', view: 'a room view name (<room>.bg.json views) or {x,y,zoom,pitch,yaw,lens}',
         ranges: Object.fromEntries(Object.entries(CAMERA_VIEW_RANGES).map(([k, [lo, hi]]) => [k, { min: lo, max: hi }])), viewTimeline: { maxKeys: CAMERA_LIMITS.maxKeys, keys: ['t', 'view', 'lens', 'focus', 'follow', 'dur', 'ease'], default: 'dur 0 = a cut (as /jobs viewTimeline)', maxDurSec: CAMERA_LIMITS.maxDur, eases: CAMERA_EASES, defaultEase: 'inout' },
         focus: 'actor id: frame that actor the way the room views frame the stand point; the camera is lowered to that actor\'s own head height (the tallest in the scene is the reference), so a shorter model is not cut off', focusHeight: 'auto (default: follow the actor\'s head height) | off (the legacy fixed height) | metres', follow: 'actor id or {actor, amount 0..1}: the camera goes along with the actor\'s move (as /jobs follow); the actor needs a move',
         speaker: { defaults: SPEAKER_DEFAULTS, ranges: Object.fromEntries(Object.entries(SPEAKER_RANGES).map(([k, [lo, hi]]) => [k, { min: lo, max: hi }])), keys: ['shot', 'lens', 'dur', 'ease', 'lead', 'minShot', 'outro'], outro: ['hold', 'wide'] } }, backgrounds: ['color', 'image', 'bg3d'],
+      ...(d.live2dCaps && { live2d: { maxActors: Math.min(2, maxActors), modelField: 'live2d', backgrounds: ['color', 'image'], filter: false,
+        vramModelMiB: 192, camera2d: { modes: ['speaker', 'keys'], zoom: [1, 3], outro: 'wide | hold', keys: ['t', 'focus', 'zoom', 'dur'] } } }),
       filter: { presets: FILTERS, keys: FILTER_KEYS, strength: { min: FILTER_STRENGTH[0], max: FILTER_STRENGTH[1], default: 1, doc: 'each strength is a multiplier of the preset: 1 = preset, 0 = that effect off; the same fx.js and the same names as /jobs filter' }, applies: ['flat backgrounds (CSS blur/grade of the backdrop + bloom/outline on the figures)', 'bg3d rooms (HDR grade, depth of field, sky)'], nameplates: 'drawn over the picture, not filtered' }, actorCues: ['move', 'actions', 'animations', 'lookAt'],
       lookAt: { default: 'off (no lookAt block = the figures keep their own forward)', modes: ['auto', 'off', '<actor id>'], to: 'timeline[].to = an actor id or "camera"', reserved: LOOKAT_RESERVED, defaults: LOOKAT_DEFAULTS,
         ranges: Object.fromEntries(Object.entries(LOOKAT_RANGES).map(([k, [d, lo, hi]]) => [k, { default: d, min: lo, max: hi }])) }, quiet: quiet ? [quiet.text + ' CST'] : [],
-      vram: { minMiB: MIN_VRAM_MIB, fixedMiB: FIXED, marginMiB: MARGIN, formula: 'gate = max(minMiB, fixedMiB + sum(model MiB of every actor, a repeated file counts again) + optional shared room MiB + marginMiB); model MiB from the VRM file (estimate, x0.6..x1.5)',
+      vram: { minMiB: MIN_VRAM_MIB, fixedMiB: FIXED, marginMiB: MARGIN, formula: 'gate = max(minMiB, fixedMiB + sum(model MiB of every actor, a repeated file counts again) + optional shared room MiB + marginMiB); VRM model MiB from the file (estimate, x0.6..x1.5); Live2D uses a per-actor allowance',
         modelMiB: Object.fromEntries(vrmModels().map((f) => [f, estimateCached(`${ASSETS}/vrm/${f}`)?.modelMiB ?? null])) },
       endpoints: ['POST /scenes', 'POST /scenes/validate', 'GET /scenes/<id>', 'GET /scenes/<id>/video.mp4'] };
   }
 
+  const modelField = a => a.live2d ? { live2d: a.live2d } : { vrm: a.vrm };
   const pub = (j) => ({ id: j.id, kind: 'scene', state: j.state, progress: j.progress ?? 0, frames: j.frames, videoSec: j.videoSec, renderSec: j.renderSec, renderer: j.renderer, bytes: j.bytes,
-    bg3d: j.scene?.background.bg3d, room: j.init?.room, filter: j.scene?.filter || undefined, fxInfo: j.fxInfo, actors: j.scene?.actors.map((a) => ({ id: a.id, vrm: a.vrm })), credit: j.credit || undefined, warnings: j.warnings?.length ? j.warnings : undefined, error: j.error, code: j.errorCode, textures: j.disposeInfo });
+    bg3d: j.scene?.background.bg3d, room: j.init?.room, filter: j.scene?.filter || undefined, fxInfo: j.fxInfo, backend: j.scene?.backend || 'vrm', actors: j.scene?.actors.map((a) => ({ id: a.id, ...modelField(a) })), credit: j.credit || undefined, warnings: j.warnings?.length ? j.warnings : undefined, error: j.error, code: j.errorCode, textures: j.disposeInfo });
   // what /scenes/validate shows for lookAt: each line's resolved target and each actor's gaze changes (t in scene seconds; null = facing its own forward)
   const lookView = (scene) => {
     const segs = buildLookSegments(scene), to = lineTargets(scene);
@@ -84,10 +90,11 @@ export function createScenes(d) {
   };
   const planView = (scene) => {
     const { room, gate } = vramFor(scene);
-    return { ...estimate(scene, { modelMiB, fixedMiB: FIXED + room }), ...(scene.background.bg3d && { bg3d: scene.background.bg3d, roomMiB: room }), vramGateMiB: gate,
-      canvas: scene.canvas, layout: scene.layout, actors: scene.actors.map((a) => ({ id: a.id, vrm: a.vrm, place: a.place })),
+    return { ...estimate(scene, { modelMiB: estimateModel, fixedMiB: FIXED + room }), ...(scene.background.bg3d && { bg3d: scene.background.bg3d, roomMiB: room }), vramGateMiB: gate,
+      canvas: scene.canvas, layout: scene.layout, backend: scene.backend || 'vrm', actors: scene.actors.map((a) => ({ id: a.id, ...modelField(a), place: a.place })),
       timeline: scene.timeline.map((l) => ({ id: l.id, speaker: l.speaker, start: +l.start.toFixed(3), end: +l.end.toFixed(3), ...(l.to && { to: l.to }) })), speechSec: +scene.speechDur.toFixed(3),
       ...(scene.filter && { filter: scene.filter }),
+      ...(scene.camera2d && { camera2d: scene.camera2d }),
       ...(scene.camera && { camera: cameraSummary(scene.camera, scene.camera.mode) }),
       ...(scene.actors.some((a) => a.look) && { lookAt: lookView(scene) }) };
   };
@@ -152,7 +159,7 @@ export function createScenes(d) {
   const hasDrawtext = async () => { if (drawtextOk === null) drawtextOk = /\bdrawtext\b/.test(await run(env.FFMPEG || 'ffmpeg', ['-hide_banner', '-filters'], Math.min(ffmpegTimeoutMs, 20000)).catch(() => '')); return drawtextOk; };
 
   async function runScene(job) {
-    const sc = job.scene, W = sc.canvas.width, H = sc.canvas.height, fps = sc.canvas.fps, n = sc.actors.length;
+    const sc = job.scene, isL2d = sc.backend === 'live2d', W = sc.canvas.width, H = sc.canvas.height, fps = sc.canvas.fps, n = sc.actors.length;
     const dir = `${JOBS}/${job.id}`, fr = `${SHM}/${job.id}`; fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(fr, { recursive: true });
     let browser = null, ok = false;
     // S4: one structured line when a scene starts and one when it ends (ok or not): grep 'scene-summary' in the service log. freeVramMiB is n/a without nvidia-smi (the gate is then not applied).
@@ -175,13 +182,13 @@ export function createScenes(d) {
       browser = await chromium.launch(launchOptions());
       const page = await browser.newPage({ viewport: { width: W, height: H } }); const cdp = await page.context().newCDPSession(page);
       const guard = guardPage(page, `http://127.0.0.1:${INTERNAL}`, job.id);
-      await guard.race(page.goto(`http://127.0.0.1:${INTERNAL}/render-scene.html?${q}`, { waitUntil: 'domcontentloaded' }));
+      await guard.race(page.goto(`http://127.0.0.1:${INTERNAL}/${isL2d ? 'render-live2d-scene.html' : 'render-scene.html'}?${q}`, { waitUntil: 'domcontentloaded' }));
       await guard.race(page.waitForFunction(() => window.sceneReady || window.err, null, { timeout: loadTimeoutMs }));
       const pe = await guard.race(page.evaluate(() => window.err)); if (pe) throw err('E_SCENE_LAYER_FAILED', 'page: ' + pe);
       const { bg3d, config } = sc.background;
       const spec = { firstT: plan.frame(0).t, debugMotion: !!env.SCENES_FRAMELOG,
-        actors: sc.actors.map((a) => ({ id: a.id, name: a.name, url: `/assets/vrm/${a.vrm}`, idle: a.idle, place: a.place, move: a.move, animations: a.animations, look: a.look || null })),
-        highlight: sc.highlight, nameplate: sc.nameplate, pre: sc.pre, ...(sc.filter && { filter: sc.filter }),
+        actors: sc.actors.map((a) => ({ id: a.id, name: a.name, ...(isL2d ? { live2d: a.live2d } : { url: `/assets/vrm/${a.vrm}` }), idle: a.idle, place: a.place, move: a.move, animations: a.animations, look: a.look || null })),
+        highlight: sc.highlight, nameplate: sc.nameplate, pre: sc.pre, ...(sc.camera2d && { camera2d: sc.camera2d }), ...(sc.filter && { filter: sc.filter }),
         ...(bg3d && { room: { url: `/assets/bg3d/${bg3d}`, config, view: sc.view } }), ...(sc.camera && { camera: { base: sc.camera.base, keys: sc.camera.keys, ...(sc.camera.focusHeight !== undefined && { focusHeight: sc.camera.focusHeight }) } }) };
       const init = await guard.race(withTimeout(page.evaluate((s) => window.initScene(s), spec), loadTimeoutMs, 'loading the scene')); guard.ready();
       job.renderer = await page.evaluate(() => window.renderer()); job.init = init;
@@ -190,7 +197,7 @@ export function createScenes(d) {
       for (let i = 0; i < frames; i++) {
         if (Date.now() > deadline) throw err('E_SCENE_TIMEOUT', `scene exceeded its ${Math.round(totalTimeoutMs(frames) / 1000)} s budget at frame ${i}/${frames}`);
         const f = plan.frame(i);
-        const applied = await guard.race(withTimeout(page.evaluate((p) => window.stepScene(p), { t: f.t, dt: 1 / fps, actors: f.actors }), frameTimeoutMs, `frame ${i} (step)`));
+        const applied = await guard.race(withTimeout(page.evaluate((p) => window.stepScene(p), { t: f.t, dt: 1 / fps, actors: f.actors, speaker: f.speaker }), frameTimeoutMs, `frame ${i} (step)`));
         const r = await guard.race(withTimeout(cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 90 }), frameTimeoutMs, `frame ${i} (screenshot)`));
         fs.writeFileSync(`${fr}/${String(i).padStart(5, '0')}.jpg`, Buffer.from(r.data, 'base64')); job.progress = +((i + 1) / frames).toFixed(3);
         if (logFrames) logFrames.push({ i, t: +f.t.toFixed(4), speaker: f.speaker, sent: Object.fromEntries(Object.entries(f.actors).map(([id, a]) => [id, { mouth: +a.mouth.toFixed(4), hl: +a.hl.toFixed(4), ...(a.look && { look: a.look }) }])), applied });
@@ -200,9 +207,11 @@ export function createScenes(d) {
       if (sc.filter) job.fxInfo = await page.evaluate(() => window.fxInfo || null).catch(() => null);
       job.disposeInfo = await withTimeout(page.evaluate(() => window.disposeScene()), 20000, 'disposing the scene').catch((e) => ({ error: String(e.message || e) }));
       // 4. one soundtrack, credit burnt in as /jobs does
-      const credits = [...new Set([...sc.actors.map((a) => vrmCredit(a.vrm)), config?.credit].filter(Boolean))]; job.credit = credits.join(' | ') || undefined;
+      const credits = [...new Set([...sc.actors.map((a) => isL2d ? d.live2dCredit?.(a.live2d) : vrmCredit(a.vrm)), config?.credit].filter(Boolean))]; job.credit = credits.join(' | ') || undefined;
       const out = `${dir}/video.mp4`, total = sc.videoSec, ff = ['-v', 'error', '-y', '-framerate', String(fps), '-i', `${fr}/%05d.jpg`, '-i', mixPath];
       let vf = null;
+      if (isL2d && job.credit && !FONT && !env.SCENES_ALLOW_NO_DRAWTEXT)
+        throw err('E_SCENE_RESOURCE', 'no font available for the required Live2D model credit');
       if (job.credit && FONT && !(await hasDrawtext())) {   // the credit is a licence condition: never dropped silently
         if (!env.SCENES_ALLOW_NO_DRAWTEXT) throw err('E_SCENE_RESOURCE', 'ffmpeg has no drawtext filter, so the model credit cannot be burnt in (dev only: SCENES_ALLOW_NO_DRAWTEXT=1)');
         job.warnings.push({ code: 'E_SCENE_CREDIT_SKIPPED', path: 'credit', message: 'dev run: ffmpeg without drawtext, credit not burnt in' }); job.credit = undefined; }

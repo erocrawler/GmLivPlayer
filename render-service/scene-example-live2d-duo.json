@@ -1,0 +1,18 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": { "orientation": "landscape", "fps": 24 },
+  "pre": 0.6,
+  "post": 0.8,
+  "background": { "color": "#1c2636" },
+  "actors": [
+    { "id": "a", "name": "Arona", "live2d": "Arona" },
+    { "id": "b", "name": "Plana", "live2d": "Plana" }
+  ],
+  "lookAt": { "mode": "auto" },
+  "camera2d": { "mode": "speaker", "zoom": 2.0, "dur": 0, "outro": "wide" },
+  "timeline": [
+    { "speaker": "a", "duration": 1, "expr": { "happy": 1 } },
+    { "speaker": "b", "duration": 1, "action": "nod" },
+    { "speaker": "a", "duration": 1 }
+  ]
+}

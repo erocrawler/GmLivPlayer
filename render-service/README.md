@@ -170,6 +170,11 @@ Live2D. See `job-example-live2d.json`.
 - Individual motions can also be uploaded/deleted on existing models via `PUT /live2d/<model>/motions/<alias>` and `DELETE /live2d/<model>/motions/<alias>`.
 - Credit is fixed server-side per model (`LIVE2D_CREDIT` overrides any config value for protected third-party models like `DSGongpi`; uploaded models may set `config.credit` or fall back to `模型: ${id} (Live2D)`). The `DSGongpi` wording is the plan's draft; M0 (authorization + final wording) is still pending.
 
+## Live2D scenes
+
+[Live2D scene guide](docs/live2d-scenes.md) and [two-actor example](scene-example-live2d-duo.json): use `POST /scenes` with
+`actors[].live2d`, flat backgrounds, and optional `camera2d` for wide and close shots.
+
 ## VRM / LivLiv capabilities in `/info`
 
 `/info` lists per-model expressions for the other two formats too, so an agent can discover them the same way as
