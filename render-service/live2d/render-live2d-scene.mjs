@@ -38,7 +38,7 @@ async function loadLayer(actor) {
   const maxZoom = Math.max(1, ...(spec.camera2d?.keys || []).map((k) => k.zoom ?? (k.focus != null ? 2.5 : 1)));
   const h = actor.place.h * (actor.place.scale ?? 1) * H;
   const res = clamp(Math.ceil(h * Math.min(maxZoom, 2.6) * 0.72 / 32) * 32, 512, 1080);
-  frame.src = './render-live2d-layer.html?' + new URLSearchParams({ model: actor.live2d, res });
+  frame.src = './render-live2d-layer.html?' + new URLSearchParams({ model: actor.live2d, res, seed: `${layers.size}:${actor.id}` });
   const loaded = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
   const layer = { actor, frame, glWindow: null, source: null, bounds: null, warnings: [] };
   layers.set(actor.id, layer); document.body.append(frame);
@@ -200,10 +200,10 @@ window.stepScene = (frame) => {
   for (const layer of layers.values()) {
     const { actor, glWindow: player, source, bounds } = layer;
     const f = frame.actors?.[actor.id] || {};
-    const mouth = clamp(f.mouth ?? 0, 0, 1), hl = clamp(f.hl ?? 0, 0, 1);
+    const mouth = clamp(f.mouth ?? 0, 0, 1), vowel = clamp(f.vowel ?? 0, -1, 1), hl = clamp(f.hl ?? 0, 0, 1);
     if (f.expr !== undefined) player.setExprs(f.expr);
     for (const act of f.acts || []) if (!player.startMotion(act, 2)) throw new Error(`unknown Live2D motion ${act} for ${actor.id}`);
-    const result = player.stepLayer({ mouth, dt: frame.dt, turn: gaze(actor, f.look) });
+    const result = player.stepLayer({ mouth, vowel, dt: frame.dt, turn: gaze(actor, f.look) });
     const h = highlightAt(spec.highlight, hl);
     const { z, cx, footY } = actor.place;
     const figureH = actor.place.h * (actor.place.scale ?? 1) * h.scale * H;

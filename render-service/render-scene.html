@@ -218,7 +218,7 @@ window.stepScene=(frame)=>{
   for(const [a,f] of list){
     const bodyClip=a.clips?.activeBody(t)??false;
     for(const n of (bodyClip?[]:(f.acts||[]))){ a.player.act(n) }
-    a.player.params.mouthOpen=Math.max(0,Math.min(1,f.mouth)); a.player.params.vowel=0; draw(a,frame.dt,t);
+    a.player.params.mouthOpen=Math.max(0,Math.min(1,f.mouth)); a.player.params.vowel=Math.max(-1,Math.min(1,Number.isFinite(f.vowel)?f.vowel:0)); draw(a,frame.dt,t);
     const em=a.vrm.expressionManager; applied[a.id]={mouthParam:a.player.params.mouthOpen,aa:em?em.getValue('aa'):null,blink:em?Math.max(em.getValue('blink')||0,em.getValue('blinkLeft')||0):null,...a.last};
     if(S.debugMotion) applied[a.id].motion={
       position:a.group.position.toArray(), yaw:a.group.rotation.y, bodyClip, actions:bodyClip?[]:f.acts||[],

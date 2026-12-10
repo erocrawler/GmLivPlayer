@@ -447,7 +447,7 @@ function checkExpr(e, caps, path, err) {
 }
 
 /** Per-frame plan. envelopes: {actorId: (t)=>0..1} (each from that speaker's own track). Stateless: frame(i) depends on i only. */
-export function buildFramePlan(scene, envelopes) {
+export function buildFramePlan(scene, envelopes, vowels = null) {
   const { fps, } = scene.canvas, pre = scene.pre, R = SCENE_LIMITS.resetAfter;
   const per = new Map(scene.actors.map((a) => [a.id, { a, lines: scene.timeline.filter((l) => l.speaker === a.id), events: [], actions: [] }]));
   for (const st of per.values()) {
@@ -470,6 +470,7 @@ export function buildFramePlan(scene, envelopes) {
       const a = activation(st.lines, t, scene.highlight);
       if (a > best) { best = a; speaker = id; }
       const f = { mouth: Math.max(0, Math.min(1, (envelopes[id] ? envelopes[id](t) : 0) * scene.gain)), hl: a };
+      if (vowels?.[id]) f.vowel = Math.max(-1, Math.min(1, vowels[id](t)));
       const k = idxAt(st, t);
       if (i === 0 || k !== idxAt(st, tp)) f.expr = st.events[k].map;
       const acts = st.actions.filter(a => a.t <= t + 1e-9 && a.t > tp + 1e-9).map(a => a.name);
