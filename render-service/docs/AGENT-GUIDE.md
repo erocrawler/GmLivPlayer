@@ -1,6 +1,6 @@
-# 阿罗娜用：多人同屏视频（/scenes）使用指南
+# Agent 使用指南：多人同屏视频（/scenes）
 
-给谁看：阿罗娜（QQ 机器人，AstrBot）。不用读源码，照着做。
+适用对象：调用渲染服务的 agent 或客户端。按本文可完成能力检查、校验、提交、取片和排错，无需绑定特定机器人框架。
 写于 2026-12-02。依据：本机软渲染（没有 GPU）的真实运行和单测。
 
 ---------------------------------------------------------------------
@@ -38,7 +38,7 @@
 2. 整条流程（每一步都要做）
 ---------------------------------------------------------------------
 
-地址和密钥：和你现在调 /jobs 用的一样。密钥放请求头 `x-render-key`。不要把密钥发进群里。
+使用部署方提供的服务地址和密钥，与 `/jobs` 共用。通过请求头 `x-render-key` 传密钥，不要把密钥写进日志、消息或示例。
 
 下面用 B 表示服务地址，K 表示密钥。
 
@@ -58,7 +58,7 @@ curl -s -X PUT -H "x-render-key: $K" --data-binary @dialogue1_l1.wav $B/assets/a
 
   文件名只能用字母、数字、下划线、点、减号，不超过 80 个字符，不能以点开头，必须以 .wav 结尾。
   同名再传会覆盖旧文件。所以每个任务用不同的名字，例如 `dialogue<日期>_<片段号>_l<句号>.wav`。
-  没有删除接口：传上去的音频不会自动清掉。名字别太乱，量大了告诉 duo 清理。
+  没有删除接口：传上去的音频不会自动清掉。名字别太乱，量大了请联系服务管理员清理。
 
 第 4 步：干跑校验（不排队，不占资源）。
 
@@ -171,7 +171,7 @@ curl -s -H "x-render-key: $K" $B/scenes/<id>/video.mp4 -o scene.mp4
 4.3 房间里走路：`examples/duo-room-walk.json`
   3D 房间（arona_room.glb），两个人各自走位。
   它要用到：房间 `arona_room.glb`，动作文件 `walk.vrma`、`st_action_greeting1.vrma`。
-  这些素材在 3090 上有没有：**待验证**。先看 `GET /info` 里的 `bg3d` 和 `animations`。没有就先让 duo 上传。
+  这些素材在 3090 上有没有：**待验证**。先看 `GET /info` 里的 `bg3d` 和 `animations`。没有就请服务管理员上传。
   走位有两层：`move` 只移动位置；要迈步，要再配 `walk.vrma` 这种原地走路动画。
   带互看的版本：`examples/duo-room-walk-lookat.json`。
   房间场景显存门槛更高（示例是 1902 MiB，估算值）。
@@ -289,7 +289,7 @@ curl -s -H "x-render-key: $K" $B/scenes/<id>/video.mp4 -o scene.mp4
 - 背景：纯色最快、最省显存。用图片或 3D 房间也行，更慢，门槛更高。
 
 字幕和署名：
-- 字幕：**没有**。`text` 不会烧进视频。要字幕，由阿罗娜这边后期烧。
+- 字幕：**没有**。`text` 不会烧进视频。要字幕，在客户端后期烧录。
 - 署名：**自动烧**在左下角（模型作者信息）。不用管，也关不掉。
 - 名牌（角色名）：有，在角色头顶或脚下。可以用 `nameplate` 关掉或改位置。
 
@@ -370,7 +370,7 @@ QQ 群能发多大：**待验证**。先小批量试。
   例（估算）：两人 1373 MiB；三人 1612 MiB；四人含两个大模型 1992 MiB。
   查当前空闲显存：`GET /info` 的 `freeVramMiB`。
 - 静默时段：服务端可以设一个"暂停时段"，设了以后这个时段提交 /scenes 会回 503，并在 `Retry-After` 里告诉你等多少秒。
-  **默认是关闭的**（duo 2026-12-02 决定）。如果你遇到 503 且 `code` 是 E_SCENE_QUIET_WINDOW，按 Retry-After 的秒数等再提交。
+  **默认是关闭的**。如果你遇到 503 且 `code` 是 E_SCENE_QUIET_WINDOW，按 Retry-After 的秒数等再提交。
   `/scenes/validate` 不受影响。
 - 排队：队列最多 5 个，和 /jobs 共用，一次渲一个。第 6 个会回 429 E_SCENE_BUSY。
 - 超时（服务端自己会停掉卡住的任务，不会一直堵住）：
@@ -399,7 +399,7 @@ E_SCENE_ACTOR_DUP
   两个角色的 id 重复，或 id 不符合规则（小写字母开头，只能小写字母/数字/下划线，最长 20）。改 id。
 E_SCENE_ACTOR_MODEL
   `vrm` 文件在服务器上没有。先 `GET /info` 看 `vrmModels`，用里面有的名字（带 .vrm 后缀）。
-  没有想用的模型：找 duo 上传。
+  没有想用的模型：请服务管理员上传。
 E_SCENE_BACKEND_MIX
   `backend` 不是 vrm。/scenes 只支持 VRM。别写 backend，或换用 /jobs。
 E_SCENE_LAYOUT_UNKNOWN
@@ -463,20 +463,20 @@ E_SCENE_BUSY（429）
 E_SCENE_RESOURCE（507）
   空闲显存不够，或磁盘 / 共享内存不够。
   先看 `GET /info` 的 `freeVramMiB`，再看 `/scenes/validate` 回的 `vramGateMiB`。
-  办法：减人数；背景换纯色；换小一点的模型；过几分钟再试。一直 507 就告诉 duo。
+  办法：减人数；背景换纯色；换小一点的模型；过几分钟再试。一直 507 就联系服务管理员。
 
 任务失败（`GET /scenes/<id>` 里 `state` 是 error，看 `code`）：
 E_SCENE_TIMEOUT
   某一步超时：单帧、整个出帧过程，或最后的视频封装（ffmpeg 超过 300 秒会被杀掉）。
-  减少帧数（降 fps、缩短）或缩小画面，重新提交。反复出现就告诉 duo。
+  减少帧数（降 fps、缩短）或缩小画面，重新提交。反复出现就联系服务管理员。
 E_SCENE_PAGE_LOAD
   渲染页面加载失败。消息里会写哪个文件（例如 `/scene-look.mjs (HTTP 404)`）。
-  这是服务器部署不完整，不是你的请求有问题。别重试。把消息原文告诉 duo。
+  这是服务器部署不完整，不是你的请求有问题。别重试。把报错内容提供给服务管理员。
 E_SCENE_PAGE_CRASH
-  渲染用的浏览器标签页崩了。可以重试一次。还崩就告诉 duo。
+  渲染用的浏览器标签页崩了。可以重试一次。还崩就联系服务管理员。
 E_SCENE_LAYER_FAILED
   其他运行时失败：模型加载失败、页面报错、ffmpeg 出错等。看 `error` 里的消息。
-  检查模型文件是不是坏的。可以重试一次。还失败就告诉 duo。
+  检查模型文件是不是坏的。可以重试一次。还失败就联系服务管理员。
   失败的任务不会留下半成品。
 
 只是警告（`warnings`，不影响出片，读一下）：
@@ -494,7 +494,7 @@ E_SCENE_CREDIT_SKIPPED
 - 404 `no such scene`：任务号错了，或服务重启过，任务记录丢了。重新提交。
 - 409 `not ready`：视频还没好。继续轮询。
 - 400 `bad kind/name/extension`（上传时）：文件名不合规则，或后缀不对。音频必须是 .wav。
-- 507 `disk low`（上传时）：磁盘快满了。告诉 duo。
+- 507 `disk low`（上传时）：磁盘快满了。联系服务管理员。
 
 -------------------------------------------------------------------------------------------------------------------------------------
 8. 部署状态（已上线）
@@ -503,7 +503,7 @@ E_SCENE_CREDIT_SKIPPED
 - 已上线，第 0 节有 3090 实测数字。第 9 节是上线后踩到的坑和做法，出片前先读。
 - 仍待验证：QQ 群能发多大的视频（我们用群文件发 mp4，不是聊天流里的视频）；`/scenes` 开场弹簧骨预热（第 9.4 节）。
 
-遇到本文没写到的情况：把 `GET /scenes/<id>` 回的原文和你提交的请求体发给 duo。
+遇到本文没写到的情况：把 `GET /scenes/<id>` 返回的错误和请求体脱敏后提供给服务管理员。
 
 ---------------------------------------------------------------------
 9. 2026-12-02 在 3090 上的实测补充（阿罗娜 + 普拉娜剧场）
@@ -546,5 +546,5 @@ E_SCENE_CREDIT_SKIPPED
 
 9.8 模型
 - 3090 上现有：`arona_toon3c.vrm`、`arona_toon3_fixed6.vrm`、`BlueFatFish.vrm`、`plana_polandick.vrm`、`plana_slim.vrm`。
-- `plana_polandick.vrm`（Sketchfab Polandick，CC BY 4.0）表情只有 smile/happy/angry/sad/relaxed，**没有 blush**，请求 blush 会报 unknown expression。该文件的 VRM 内置授权写"禁止再分发"，与页面不一致，公开发布前要 duo 判断。
+- `plana_polandick.vrm`（Sketchfab Polandick，CC BY 4.0）表情只有 smile/happy/angry/sad/relaxed，**没有 blush**，请求 blush 会报 unknown expression。该文件的 VRM 内置授权写"禁止再分发"，与页面不一致，公开发布前请与权利方核实。
 - `plana_slim.vrm` 是从 MMD 转换的版本，材质发黑、手臂姿态异常，**不要用**。
