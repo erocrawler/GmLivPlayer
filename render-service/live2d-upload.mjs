@@ -70,6 +70,19 @@ export function resolveExpressionLevels(modelDir, cfg) {
   return out;
 }
 
+/** Resolve `{ [outfitAlias]: string[] }` motion blocks declared on `config.expressions.<alias>.blocksMotions`. */
+export function resolveOutfitMotionGuards(cfg) {
+  const outfits = new Set(Array.isArray(cfg?.outfits) ? cfg.outfits : []);
+  const out = {};
+  for (const alias of outfits) {
+    const bm = cfg?.expressions?.[alias]?.blocksMotions;
+    if (Array.isArray(bm) && bm.length) {
+      out[alias] = bm.filter(m => typeof m === 'string' && m);
+    }
+  }
+  return out;
+}
+
 const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 const ALIAS_RE = /^[A-Za-z0-9_]{1,40}$/;
 const CTRL_RE = /[\u0000-\u001f\u007f]/;
@@ -315,7 +328,7 @@ function validateAndBuildConfig(model, files, existingKey, model3, cdiNames) {
       for (const [alias, v] of entries) {
         if (!ALIAS_RE.test(alias)) throw new Error(`bad expression alias in config "${alias}"`);
         if (!isPlainObj(v)) throw new Error(`config.expressions.${alias} must be an object`);
-        for (const vk of Object.keys(v)) if (vk !== 'file' && vk !== 'levels') throw new Error(`unknown key "${vk}" in config.expressions.${alias}`);
+        for (const vk of Object.keys(v)) if (vk !== 'file' && vk !== 'levels' && vk !== 'blocksMotions') throw new Error(`unknown key "${vk}" in config.expressions.${alias}`);
         const { trimmed: rel } = validateSafeRelPath(v.file, `config.expressions.${alias}.file`);
         if (!/\.exp3\.json$/i.test(rel) || !files.has(rel)) throw new Error(`config.expressions.${alias}.file not found in bundle: ${rel}`);
         let explicitLevels;
@@ -323,7 +336,23 @@ function validateAndBuildConfig(model, files, existingKey, model3, cdiNames) {
           try { explicitLevels = normalizeLevels(v.levels); }
           catch (e) { throw new Error(`config.expressions.${alias}.levels: ${e.message}`); }
         }
-        expressions[alias] = { file: rel, ...(explicitLevels ? { levels: explicitLevels } : {}) };
+        let blocksMotions;
+        if (v.blocksMotions !== undefined) {
+          if (!Array.isArray(v.blocksMotions)) throw new Error(`config.expressions.${alias}.blocksMotions must be an array`);
+          const seenBm = new Set();
+          blocksMotions = [];
+          for (const m of v.blocksMotions) {
+            if (typeof m !== 'string' || !Object.hasOwn(motions, m)) {
+              throw new Error(`config.expressions.${alias}.blocksMotions unknown motion "${m}"`);
+            }
+            if (!seenBm.has(m)) { seenBm.add(m); blocksMotions.push(m); }
+          }
+        }
+        expressions[alias] = {
+          file: rel,
+          ...(explicitLevels ? { levels: explicitLevels } : {}),
+          ...(blocksMotions ? { blocksMotions } : {}),
+        };
       }
     }
 
@@ -333,6 +362,12 @@ function validateAndBuildConfig(model, files, existingKey, model3, cdiNames) {
       for (const o of cfg.outfits) {
         if (typeof o !== 'string' || !Object.hasOwn(expressions, o)) throw new Error(`config.outfits entry "${o}" is not in config.expressions`);
         if (!outfits.includes(o)) outfits.push(o);
+      }
+    }
+
+    for (const [alias, v] of Object.entries(expressions)) {
+      if (v.blocksMotions !== undefined && !outfits.includes(alias)) {
+        throw new Error(`config.expressions.${alias}.blocksMotions is only allowed on outfit expressions`);
       }
     }
 
