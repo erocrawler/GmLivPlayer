@@ -508,6 +508,36 @@
   "pointing_shoulder": 0.42,
   "pointing_elbow": 0.78
  },
+ "extra_parts": {
+  "torso_under": {
+   "bind": "body"
+  },
+  "torso_worn_under": {
+   "bind": "body"
+  },
+  "torso_worn": {
+   "bind": "body"
+  },
+  "arm_R_upper_worn": {
+   "bind": "arm_R_upper"
+  },
+  "arm_L_upper_worn": {
+   "bind": "arm_L_upper"
+  },
+  "jacket_front": {
+   "bind": "jacket_lapel",
+   "follow": 0.45,
+   "hx": [
+    182.0,
+    355.0
+   ],
+   "vy": [
+    1000.0,
+    1090.0
+   ],
+   "xpad_px": 160.0
+  }
+ },
  "outfits": {
   "coatDraped": {
    "param": "ParamOutfitCoatDrape",
@@ -524,6 +554,12 @@
     "arm_L_upper",
     "body_torso",
     "jacket_front"
+   ],
+   "blocks_motions": [
+    "hand_wave",
+    "hand_wave_left",
+    "pointing",
+    "pointing_left"
    ]
   }
  }

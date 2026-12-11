@@ -66,15 +66,29 @@ in the verify directory. The torso-only panel catches baked-in sleeves; the 0°,
 crop artwork. The previews rotate the existing arm pair about the shoulder with the elbow
 held at rest; final rig and motion renders are still needed.
 
-### Extra outfits (binary drawable swaps)
+### Normalized Rig Guardrails & Recommendations
 
-A character config may declare `"outfits": {"<alias>": {"param": "ParamOutfitX", "name": "...", "hide": [parts], "show": [parts]}}`.
-`build_live2d.py` adds one extra parameter per outfit (appended after the 46 standard ones, default 0) and gates the listed
-parts' opacity by it (swap at 0.5, so a fading expression never shows two half-transparent outfits). An `<alias>.exp3.json`
-(Overwrite, value 1) is written and `make_config.py` lists the alias in `outfits` with levels `[0, 1]`, so a job switches it with
-an ordinary expression weight of `1`. Parts of a swapped outfit are normal `part_specs` entries bound to the same deformers
-(e.g. the worn upper sleeves ride `Def_Arm*Shoulder`). Characters without an `outfits` key are built exactly as before.
+To prevent unique anime silhouettes (loose jackets, capes, long sleeves, extra accessories) from fracturing the shared `motion_lib` and render-service API, keep the rig split into two layers:
 
-Plana uses it for the coat: the **worn** coat is the default look; expression `coatDraped` (weight 1) switches back to the
-half-draped jacket (`jacket_front`/`torso_under`/draped upper arms/`body_torso`). `verify_purismcore.mjs` checks that each
-outfit's `show` parts are opaque and `hide` parts invisible at weight 1 and the reverse at neutral.
+1. **Layer A — Invariant Control Contract (never fork per character):**
+   - Keep the exact **46** `STANDARD_PARAMS` in `motion_lib/rig_contract.py` with standard IDs/ranges (`ParamAngle*`, `ParamBodyAngle*`, `ParamEye*`, `ParamMouth*`, `ParamArm*`, `ParamHand*Form`, etc.) and the **50** base `CORE_PARTS`.
+   - Keep the shared normalized `motion_lib` aliases and the 20 standard prod expression aliases with fixed weight tiers (`[0, 1]` binary swaps vs `[0, 0.5, 1]` graded expressions).
+2. **Layer B — Data-Driven Character Extensions (declared in `configs/<char>.json`):**
+   - Never add `if char == "..."` branches or hardcoded pixel constants in `build_live2d.py`.
+   - Declare any non-core parts under `extra_parts` (`bind`: `body`, `head`, `arm_R_upper`, `arm_L_upper`, `arm_R_lower`, `arm_L_lower`, or `jacket_lapel` with `follow`/`hx`/`vy`/`xpad_px`). `build_live2d.py` validates every config through `validate_rig_extensions()` and rejects undeclared non-core parts, invalid `ParamOutfit*` names, or alias collisions.
+3. **Upper-Body Silhouette Archetypes:**
+   - **Fitted sleeves** (sailor tops, blazers — e.g., Arona): standard 2-segment `arm_*_upper` + `arm_*_lower` with no extra torso overrides.
+   - **Draped / oversized outer wear** (open jackets, cardigans, capes — e.g., Plana): make the **arm-motion-safe worn/inner look the default** (`0`), and expose the draped/loose silhouette as an `outfits` binary toggle (e.g., `coatDraped` on `ParamOutfitCoatDrape`) paired with `blocks_motions` so scene planners warn instead of clipping raised arms.
+   - **Long / wide sleeves**: keep standard upper/lower articulation using `tuning.elbow` truncation/feathering and arm-reach clamps in `motion_params`.
+4. **Pre-Upload Verification Checklist:**
+   - Run `check_arm_geometry.py`, `validate_motions.py`, `verify_purismcore.mjs`, `tests/test_rig_guardrails.py`, and `tests/test_pipeline_clean_clone.sh` before uploading to `/live2d/<model>`.
+
+### Extra outfits (binary drawable swaps & motion guards)
+
+A character config may declare:
+- `"extra_parts"`: data-driven deformer bindings (`body`, `head`, `arm_{R,L}_{upper,lower}`, `jacket_lapel`) for non-core drawables in `part_specs`.
+- `"outfits": {"<alias>": {"param": "ParamOutfitX", "name": "...", "hide": [parts], "show": [parts], "blocks_motions": [motions]}}`.
+
+`build_live2d.py` appends one extra `ParamOutfit*` parameter per outfit (`[0, 1]`, default `0`) after the 46 standard parameters and gates the listed parts' opacity using `OUTFIT_KEYS = [0.0, 0.49, 0.51, 1.0]` (step-switched at `0.5` so a fading expression never shows two half-transparent outfits). An `<alias>.exp3.json` (Overwrite, value `1`) is written and `make_config.py` lists the alias in `outfits` with `levels: [0, 1]` and optional `blocksMotions`, which `GET /info` and `GET /live2d/<model>` expose under `outfitMotionGuards` (`POST /scenes` emits `W_SCENE_OUTFIT_MOTION` warnings on conflicts). Parts of a swapped outfit use `extra_parts` to bind onto existing deformers (e.g. `torso_worn` -> `body`, `arm_*_upper_worn` -> `arm_*_upper`). Characters without `extra_parts`/`outfits` build with the pure 50-part core.
+
+Plana uses this for her coat: the **worn** coat is the default look; expression `coatDraped` (weight `1`) switches back to the half-draped jacket (`jacket_front`/`torso_under`/draped upper arms/`body_torso`) and marks raised-arm motions (`hand_wave*`, `pointing*`) in `blocks_motions`. `verify_purismcore.mjs` checks outfit parameter bounds, `0`/`1` + `0.49`/`0.51` step behavior, and `blocksMotions` propagation.

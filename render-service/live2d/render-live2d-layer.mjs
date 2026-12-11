@@ -39,14 +39,15 @@ try {
       meta = {
         turn: Object.fromEntries(Object.entries(aliases).map(([k, ids]) => [k, findParam(p, ids)])),
         binary: BINARY_SWAP_PARAMS.map((id) => p.ids.indexOf(id)).filter((i) => i >= 0),
+        outfits: p.ids.map((id, i) => (/^ParamOutfit/.test(id) ? i : -1)).filter((i) => i >= 0),
         mouthForm: findParam(p, ['ParamMouthForm', 'MouthForm']),
         eyeL: findParam(p, ['ParamEyeLOpen', 'EyeLOpen']),
         eyeR: findParam(p, ['ParamEyeROpen', 'EyeROpen']),
       };
       indices.set(this, meta);
     }
-    // Snap binary art-eye/mouth swap parameters at 0.25 so even un-rebuilt .moc3 models
-    // switch crisply without mid-fade ghosting; graded facial params remain continuous.
+    // Snap binary art-eye/mouth swap parameters at 0.25 and ParamOutfit* swaps at 0.5 so even
+    // un-rebuilt .moc3 models switch crisply without mid-fade ghosting; graded facial params stay continuous.
     const restored = [];
     const setTemp = (i, v) => {
       if (i < 0) return;
@@ -58,6 +59,11 @@ try {
       const value = p.values[bi];
       const snapped = value >= 0.25 ? 1 : 0;
       if (snapped !== value) { restored.push([bi, value]); p.values[bi] = snapped; }
+    }
+    for (const oi of meta.outfits) {
+      const value = p.values[oi];
+      const snapped = value >= 0.5 ? 1 : 0;
+      if (snapped !== value) { restored.push([oi, value]); p.values[oi] = snapped; }
     }
     if (curBlink) {
       setTemp(meta.eyeL, curBlink.eyeL);

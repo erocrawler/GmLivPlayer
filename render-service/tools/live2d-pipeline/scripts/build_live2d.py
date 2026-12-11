@@ -3,6 +3,7 @@
 
 import json
 import math
+import re
 from pathlib import Path
 import sys
 import cv2
@@ -18,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from motion_lib.packs.core_expressions import EXPRESSIONS  # noqa: E402
-from motion_lib.rig_contract import STANDARD_PARAMS  # noqa: E402
+from motion_lib.rig_contract import STANDARD_PARAM_MAP, STANDARD_PARAMS  # noqa: E402
 
 PARTS_CLEAN = charcfg.CLEAN
 LANDMARKS_PATH = charcfg.LANDMARKS
@@ -27,7 +28,106 @@ STEP_KEYS = [0.0, 0.24, 0.26, 1.0]
 GRADED_KEYS = [0.0, 0.5, 1.0]
 OUTFIT_KEYS = [0.0, 0.49, 0.51, 1.0]
 
-# Strict back-to-front draw order (48 drawables total)
+CORE_PARTS: frozenset[str] = frozenset({
+    "back_hair", "halo", "arm_R_upper", "arm_L_upper", "body_torso",
+    "hand_R_open", "hand_R_point", "hand_R_palm", "hand_L_open", "hand_L_point", "hand_L_palm",
+    "arm_R_lower", "arm_L_lower", "head_face", "blush", "cheek_puff", "nose",
+    "eye_L_sclera", "eye_R_sclera", "eye_L_iris", "eye_R_iris", "eye_L_star", "eye_R_star",
+    "eye_L_tears_sad", "eye_R_tears_sad", "eye_L_tears_cry", "eye_R_tears_cry",
+    "eye_L_lashes", "eye_R_lashes", "eye_L_relaxed", "eye_R_relaxed",
+    "eye_L_jitome", "eye_R_jitome", "eye_L_circle", "eye_R_circle",
+    "eye_L_smile_arc", "eye_R_smile_arc", "eye_L_hau", "eye_R_hau",
+    "eye_L_spiral", "eye_R_spiral", "mouth_closed", "mouth_wobble", "mouth_open",
+    "brow_L", "brow_R", "fx_gloom", "front_hair", "fx_sweat", "headband_ribbon",
+})
+ALLOWED_EXTRA_BINDS: frozenset[str] = frozenset({
+    "body", "head", "arm_R_upper", "arm_L_upper", "arm_R_lower", "arm_L_lower", "hand_R", "hand_L", "jacket_lapel",
+})
+OUTFIT_ALIAS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
+OUTFIT_PARAM_RE = re.compile(r"^ParamOutfit[A-Z][A-Za-z0-9_]*$")
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def validate_rig_extensions(part_specs, extra_parts, outfits, base_expr_aliases=()) -> None:
+    """Validate character extra_parts and outfits against the invariant 46-param / 50-part core contract."""
+    part_names = {n for n, _, _ in part_specs}
+    extra_parts = extra_parts or {}
+    outfits = outfits or {}
+    base_aliases = set(base_expr_aliases)
+
+    if not isinstance(extra_parts, dict):
+        raise ValueError("extra_parts must be an object mapping part name -> binding spec")
+    undeclared = sorted(p for p in (part_names - CORE_PARTS) if p not in extra_parts)
+    if undeclared:
+        raise ValueError(f"Non-core part_specs must be declared in extra_parts (missing: {', '.join(undeclared)})")
+
+    for name, spec in extra_parts.items():
+        if name in CORE_PARTS:
+            raise ValueError(f"extra_parts cannot override core part {name!r}")
+        if name not in part_names:
+            raise ValueError(f"extra_parts.{name} is not present in part_specs")
+        if not isinstance(spec, dict):
+            raise ValueError(f"extra_parts.{name} must be an object")
+        bind = spec.get("bind")
+        if bind not in ALLOWED_EXTRA_BINDS:
+            raise ValueError(f"extra_parts.{name}.bind={bind!r} must be one of {sorted(ALLOWED_EXTRA_BINDS)}")
+        if "xpad_px" in spec and (not _is_num(spec["xpad_px"]) or spec["xpad_px"] < 0):
+            raise ValueError(f"extra_parts.{name}.xpad_px must be a non-negative number")
+        if bind == "jacket_lapel":
+            if not _is_num(spec.get("follow")):
+                raise ValueError(f"extra_parts.{name}.follow must be numeric for jacket_lapel")
+            for k in ("hx", "vy"):
+                pair = spec.get(k)
+                if not (isinstance(pair, (list, tuple)) and len(pair) == 2 and all(_is_num(x) for x in pair) and pair[0] < pair[1]):
+                    raise ValueError(f"extra_parts.{name}.{k} must be a 2-element increasing [lo, hi] list")
+
+    if not isinstance(outfits, dict):
+        raise ValueError("outfits must be an object mapping alias -> outfit spec")
+    used_params = set()
+    gated_parts = {}
+    for alias, od in outfits.items():
+        if not isinstance(alias, str) or not OUTFIT_ALIAS_RE.match(alias):
+            raise ValueError(f"outfits alias {alias!r} must match {OUTFIT_ALIAS_RE.pattern}")
+        if alias in base_aliases:
+            raise ValueError(f"outfits alias {alias!r} collides with a base expression alias")
+        if not isinstance(od, dict):
+            raise ValueError(f"outfits.{alias} must be an object")
+        param = od.get("param")
+        if not isinstance(param, str) or not OUTFIT_PARAM_RE.match(param):
+            raise ValueError(f"outfits.{alias}.param={param!r} must match {OUTFIT_PARAM_RE.pattern}")
+        if param in STANDARD_PARAM_MAP:
+            raise ValueError(f"outfits.{alias}.param={param!r} collides with STANDARD_PARAM_MAP")
+        if param in used_params:
+            raise ValueError(f"duplicate outfit parameter {param!r}")
+        used_params.add(param)
+        show = od.get("show")
+        hide = od.get("hide")
+        show = [] if show is None else show
+        hide = [] if hide is None else hide
+        if not isinstance(show, list) or not all(isinstance(p, str) for p in show):
+            raise ValueError(f"outfits.{alias}.show must be a list of part names")
+        if not isinstance(hide, list) or not all(isinstance(p, str) for p in hide):
+            raise ValueError(f"outfits.{alias}.hide must be a list of part names")
+        if not show and not hide:
+            raise ValueError(f"outfits.{alias} needs a non-empty show or hide list (additive toggles use only show, removable defaults only hide)")
+        overlap = set(show) & set(hide)
+        if overlap:
+            raise ValueError(f"outfits.{alias} has parts in both show and hide: {sorted(overlap)}")
+        for p in show + hide:
+            if p not in part_names:
+                raise ValueError(f"outfits.{alias} references unknown part {p!r} not in part_specs")
+            if p in gated_parts:
+                raise ValueError(f"part {p!r} cannot be gated by multiple outfits ({gated_parts[p]} and {alias})")
+            gated_parts[p] = alias
+        if "blocks_motions" in od:
+            bm = od["blocks_motions"]
+            if not isinstance(bm, list) or not all(isinstance(m, str) and m.strip() for m in bm):
+                raise ValueError(f"outfits.{alias}.blocks_motions must be a list of non-empty motion aliases")
+
+# Strict back-to-front draw order (50 base core drawables + optional charcfg.extra_parts)
 PART_SPECS = charcfg.PART_SPECS  # from configs/<char>.json (strict back-to-front draw order)
 
 
@@ -610,6 +710,9 @@ def box_to_model_bounds(box: list[int], W: int, H: int, pad_px: float = 20.0) ->
 
 
 def main():
+    base_aliases = json.loads(charcfg.ALIASES.read_text("utf-8"))["expressions"].values()
+    validate_rig_extensions(PART_SPECS, charcfg.EXTRA_PARTS, charcfg.OUTFITS, base_aliases)
+
     landmarks = json.loads(LANDMARKS_PATH.read_text("utf-8"))
     W, H = landmarks["canvas"]
     face_cx = float(landmarks["face_cx"])
@@ -685,22 +788,25 @@ def main():
         ],
     )
 
-    # Body warp covers the torso plus the parts that ride on it (jacket_front / torso_under), so all of them share one
+    # Body warp covers the torso plus extra body/jacket_lapel parts that ride on it so all share one
     # lattice and breathe/sway coherently.
     _bw_box = list(bboxes["body_torso"])
-    for _extra in ("jacket_front", "torso_under"):
-        if _extra in bboxes and _extra in {n for n, _, _ in PART_SPECS}:
-            _eb = bboxes[_extra]
+    for ename, espec in charcfg.EXTRA_PARTS.items():
+        if espec["bind"] in ("body", "jacket_lapel") and ename in bboxes:
+            _eb = bboxes[ename]
             _bw_box = [min(_bw_box[0], _eb[0]), min(_bw_box[1], _eb[1]), max(_bw_box[2], _eb[2]), max(_bw_box[3], _eb[3])]
     bw_bounds = box_to_model_bounds(_bw_box, W, H, pad_px=40.0)
     bw_dx = max(bw_bounds[2] - bw_bounds[0], 1e-6)
     bw_dy = max(bw_bounds[3] - bw_bounds[1], 1e-6)
-    # body_warp_delta() keeps using bw_bounds/bw_dx/bw_dy above. If the jacket wings follow the shoulders they swing
-    # outside that box, so the lattice itself (bw_lat_bounds) is widened in x only. body_warp_delta is linear in x,
-    # so bilinear interpolation on the wider lattice reproduces exactly the same deformation for every existing vertex.
+    # body_warp_delta() keeps using bw_bounds/bw_dx/bw_dy above. When lapel/extra parts swing outside
+    # that box, widen the lattice itself (bw_lat_bounds) in x by xpad_px while preserving bilinear delta math.
     bw_lat_bounds = bw_bounds
-    if "jacket_front" in {n for n, _, _ in PART_SPECS}:
-        _xpad = 160.0 / W
+    _xpad_px = max(
+        (float(s.get("xpad_px", 0.0)) for s in charcfg.EXTRA_PARTS.values() if s["bind"] in ("body", "jacket_lapel")),
+        default=0.0,
+    )
+    if _xpad_px > 0.0:
+        _xpad = _xpad_px / W
         bw_lat_bounds = (bw_bounds[0] - _xpad, bw_bounds[1], bw_bounds[2] + _xpad, bw_bounds[3])
 
     def body_warp_delta(x: float, y: float, bx: float, by: float, br: float) -> tuple[float, float]:
@@ -912,60 +1018,173 @@ def main():
         [(1.0, meshes["back_hair"]["do"], normalize_to_warp(meshes["back_hair"]["verts"], bh_bounds))],
     )
 
-    # 4b. Halo (do=505)
-    def_halo_turn, halo_bounds = make_head_turn_warp("Def_HaloTurn", part_head, bboxes["halo"], 2, 2, depth=-0.10, pad=30.0)
-    hl_local = make_warp_grid(0.0, 0.0, 1.0, 1.0, 2, 2)
-    hl_kfs = [
-        (1.0, [(x + hf * 0.015, y + hf * 0.10) for x, y, _, _ in hl_local])
-        for hf in (-1.0, 0.0, 1.0)
-    ]
-    def_halo_float = mb.add_warp_deformer(
-        "Def_HaloFloat",
-        part_head,
-        def_halo_turn,
-        2,
-        2,
-        [("ParamHaloFloat", [-1.0, 0.0, 1.0])],
-        hl_kfs,
-    )
-    mb.add_art_mesh(
-        "halo",
-        part_head,
-        def_halo_float,
-        meshes["halo"]["uvs"],
-        meshes["halo"]["indices"],
-        [],
-        [(1.0, meshes["halo"]["do"], normalize_to_warp(meshes["halo"]["verts"], halo_bounds))],
-    )
-
-    # 4b2. Shadow fill behind the upper arms (do=507), only shows where a raised arm uncovers the shoulder strip
-    if "torso_under" in meshes:
+    # 4b. Halo (do=505) - optional: characters without a halo skip it
+    if "halo" in meshes:
+        def_halo_turn, halo_bounds = make_head_turn_warp("Def_HaloTurn", part_head, bboxes["halo"], 2, 2, depth=-0.10, pad=30.0)
+        hl_local = make_warp_grid(0.0, 0.0, 1.0, 1.0, 2, 2)
+        hl_kfs = [
+            (1.0, [(x + hf * 0.015, y + hf * 0.10) for x, y, _, _ in hl_local])
+            for hf in (-1.0, 0.0, 1.0)
+        ]
+        def_halo_float = mb.add_warp_deformer(
+            "Def_HaloFloat",
+            part_head,
+            def_halo_turn,
+            2,
+            2,
+            [("ParamHaloFloat", [-1.0, 0.0, 1.0])],
+            hl_kfs,
+        )
         mb.add_art_mesh(
-            "torso_under",
-            part_body,
-            def_body_warp,
-            meshes["torso_under"]["uvs"],
-            meshes["torso_under"]["indices"],
+            "halo",
+            part_head,
+            def_halo_float,
+            meshes["halo"]["uvs"],
+            meshes["halo"]["indices"],
             [],
-            [(1.0, meshes["torso_under"]["do"], normalize_to_warp(meshes["torso_under"]["verts"], bw_lat_bounds))],
+            [(1.0, meshes["halo"]["do"], normalize_to_warp(meshes["halo"]["verts"], halo_bounds))],
         )
 
-    # 4b3. Outfit coatWorn: coat-interior fill behind the worn sleeves (do=507.5), body warp like torso_under
-    if "torso_worn_under" in meshes:
-        mb.add_art_mesh(
-            "torso_worn_under",
-            part_body,
-            def_body_warp,
-            meshes["torso_worn_under"]["uvs"],
-            meshes["torso_worn_under"]["indices"],
-            [],
-            [(1.0, meshes["torso_worn_under"]["do"], normalize_to_warp(meshes["torso_worn_under"]["verts"], bw_lat_bounds))],
-        )
+    # Data-driven character extra_parts declared in configs/<char>.json. Core meshes are created in ascending draw
+    # order and the Core ranks drawables by creation order within one draw-order integer, so each extra part is
+    # emitted (flushed) right before the first core mesh with a higher draw order (_flush_extras(upto)).
+    def _smooth(u: float) -> float:
+        u = min(1.0, max(0.0, u))
+        return u * u * (3.0 - 2.0 * u)
 
-    # 4c. Upper Arms (do=508, 509; worn-coat sleeves 508.5 / 509.5 on the same shoulder deformers)
-    for side, aname in (("R", "arm_R_upper"), ("R", "arm_R_upper_worn"), ("L", "arm_L_upper"), ("L", "arm_L_upper_worn")):
-        if aname not in meshes:
-            continue
+    def _emit_extra(ename):
+        espec = charcfg.EXTRA_PARTS[ename]
+        bind = espec["bind"]
+        if bind == "body":
+            mb.add_art_mesh(
+                ename,
+                part_body,
+                def_body_warp,
+                meshes[ename]["uvs"],
+                meshes[ename]["indices"],
+                [],
+                [(1.0, meshes[ename]["do"], normalize_to_warp(meshes[ename]["verts"], bw_lat_bounds))],
+            )
+        elif bind in ("arm_R_upper", "arm_L_upper"):
+            side = "R" if bind == "arm_R_upper" else "L"
+            ch = arm_chains[side]
+            mb.add_art_mesh(
+                ename,
+                part_arms,
+                ch["def_sh"],
+                meshes[ename]["uvs"],
+                meshes[ename]["indices"],
+                [],
+                [(1.0, meshes[ename]["do"], shift_points(meshes[ename]["verts"], ch["sh_ox"], ch["sh_oy"]))],
+            )
+        elif bind in ("arm_R_lower", "arm_L_lower"):
+            side = "R" if bind == "arm_R_lower" else "L"
+            ch = arm_chains[side]
+            mb.add_art_mesh(
+                ename,
+                part_arms,
+                ch["def_el"],
+                meshes[ename]["uvs"],
+                meshes[ename]["indices"],
+                [],
+                [(1.0, meshes[ename]["do"], shift_points(meshes[ename]["verts"], ch["el_ox"], ch["el_oy"]))],
+            )
+        elif bind in ("hand_R", "hand_L"):
+            # held props: ride the wrist deformer like the hand sprites do
+            ch = arm_chains[bind[-1]]
+            mb.add_art_mesh(
+                ename,
+                part_arms,
+                ch["def_wr"],
+                meshes[ename]["uvs"],
+                meshes[ename]["indices"],
+                [],
+                [(1.0, meshes[ename]["do"], shift_points(meshes[ename]["verts"], ch["wr_ox"], ch["wr_oy"]))],
+            )
+        elif bind == "head":
+            def_ex_head, ex_bounds = make_head_turn_warp(
+                f"Def_Extra_{ename}",
+                part_head,
+                bboxes[ename],
+                2,
+                2,
+                depth=float(espec.get("depth", 0.35)),
+                pad=float(espec.get("pad_px", 35.0)),
+            )
+            mb.add_art_mesh(
+                ename,
+                part_head,
+                def_ex_head,
+                meshes[ename]["uvs"],
+                meshes[ename]["indices"],
+                [],
+                [(1.0, meshes[ename]["do"], normalize_to_warp(meshes[ename]["verts"], ex_bounds))],
+            )
+        elif bind == "jacket_lapel":
+            follow = float(espec.get("follow", 0.45))
+            hx0, hx1 = float(espec["hx"][0]), float(espec["hx"][1])
+            vy0, vy1 = float(espec["vy"][0]), float(espec["vy"][1])
+            jf_verts = meshes[ename]["verts"]
+            cx_px = float(landmarks["neck_pivot"][0])
+
+            def jacket_weight(px: float, py: float) -> tuple[str, float]:
+                side = "R" if px < cx_px else "L"
+                d = abs(px - cx_px)
+                hx = _smooth((d - hx0) / (hx1 - hx0))
+                vy = _smooth((vy1 - py) / (vy1 - vy0))
+                return side, follow * hx * vy
+
+            jf_w = []
+            for mx, my in jf_verts:
+                px = mx * W + W * 0.5
+                py = H * 0.5 - my * W
+                jf_w.append(jacket_weight(px, py))
+
+            sh_keys = [-1.0, 0.0, 0.5, 1.0]
+            jf_kfs = []
+            for l_s in sh_keys:
+                for r_s in sh_keys:
+                    pts = []
+                    for (mx, my), (side, w) in zip(jf_verts, jf_w):
+                        a_s = r_s if side == "R" else l_s
+                        sign = -1.0 if side == "R" else 1.0
+                        ang_full = sign * (-15.0) * (-a_s) if a_s < 0 else sign * 95.0 * a_s
+                        ang = math.radians(w * ang_full)
+                        ch = arm_chains[side]
+                        ox, oy = ch["sh_ox"], ch["sh_oy"]
+                        rx, ry = mx - ox, my - oy
+                        nx_ = ox + rx * math.cos(ang) - ry * math.sin(ang)
+                        ny_ = oy + rx * math.sin(ang) + ry * math.cos(ang) + w * 0.008 * max(0.0, a_s)
+                        pts.append((nx_, ny_))
+                    jf_kfs.append((1.0, meshes[ename]["do"], normalize_to_warp(pts, bw_lat_bounds)))
+            mb.add_art_mesh(
+                ename,
+                part_body,
+                def_body_warp,
+                meshes[ename]["uvs"],
+                meshes[ename]["indices"],
+                [("ParamArmRShoulder", sh_keys), ("ParamArmLShoulder", sh_keys)],
+                jf_kfs,
+            )
+
+    _pending_extras = sorted((do, ename) for ename, do, _ in PART_SPECS if ename in charcfg.EXTRA_PARTS and ename in meshes)
+
+    def _flush_extras(upto: float) -> None:
+        while _pending_extras and _pending_extras[0][0] < upto:
+            _emit_extra(_pending_extras.pop(0)[1])
+
+    _add_art_mesh_core = mb.add_art_mesh
+
+    def _add_art_mesh_ordered(name, *args, **kwargs):
+        if name not in charcfg.EXTRA_PARTS:
+            _flush_extras(meshes[name]["do"])
+        return _add_art_mesh_core(name, *args, **kwargs)
+
+    mb.add_art_mesh = _add_art_mesh_ordered
+
+    # 4c. Core Upper Arms (do=508, 509)
+    for side in ("R", "L"):
+        aname = f"arm_{side}_upper"
         ch = arm_chains[side]
         mb.add_art_mesh(
             aname,
@@ -987,72 +1206,6 @@ def main():
         [],
         [(1.0, meshes["body_torso"]["do"], normalize_to_warp(meshes["body_torso"]["verts"], bw_lat_bounds))],
     )
-
-    # 4d1. Outfit coatWorn torso (do=510.2): same body warp / lattice as body_torso (breathing, sway)
-    if "torso_worn" in meshes:
-        mb.add_art_mesh(
-            "torso_worn",
-            part_body,
-            def_body_warp,
-            meshes["torso_worn"]["uvs"],
-            meshes["torso_worn"]["indices"],
-            [],
-            [(1.0, meshes["torso_worn"]["do"], normalize_to_warp(meshes["torso_worn"]["verts"], bw_lat_bounds))],
-        )
-
-    # 4d2. Jacket front / lapel wings (do=510.5): above the upper arms and the sailor top, same body warp as body_torso
-    # The outer wing of each lapel partially follows the same-side shoulder: every vertex is rotated about that
-    # shoulder pivot by w * (shoulder deformer angle), with w ramping from 0 at the collar/neckline (and at the lower
-    # panel that continues into body_torso) up to JACKET_FOLLOW at the wing tip. The mesh stays one piece, so the
-    # hinge just bends; the collar side is identical to the old rigid layer.
-    if "jacket_front" in meshes:
-        JACKET_FOLLOW = 0.45
-        jf_verts = meshes["jacket_front"]["verts"]
-        cx_px = float(landmarks["neck_pivot"][0])
-
-        def _smooth(u: float) -> float:
-            u = min(1.0, max(0.0, u))
-            return u * u * (3.0 - 2.0 * u)
-
-        def jacket_weight(px: float, py: float) -> tuple[str, float]:
-            side = "R" if px < cx_px else "L"
-            d = abs(px - cx_px)                     # distance from the centre line
-            hx = _smooth((d - 182.0) / (355.0 - 182.0))   # 0 inside x 650..1014 (neckline), 1 at the wing tips
-            vy = _smooth((1090.0 - py) / 90.0)      # 0 at the lower panel (y>=1090), 1 above y 1000
-            return side, JACKET_FOLLOW * hx * vy
-
-        jf_w = []
-        for mx, my in jf_verts:
-            px = mx * W + W * 0.5
-            py = H * 0.5 - my * W
-            jf_w.append(jacket_weight(px, py))
-
-        sh_keys = [-1.0, 0.0, 0.5, 1.0]
-        jf_kfs = []
-        for l_s in sh_keys:          # second param (L) outer
-            for r_s in sh_keys:      # first param (R) fastest
-                pts = []
-                for (mx, my), (side, w) in zip(jf_verts, jf_w):
-                    a_s = r_s if side == "R" else l_s
-                    sign = -1.0 if side == "R" else 1.0
-                    ang_full = sign * (-15.0) * (-a_s) if a_s < 0 else sign * 95.0 * a_s
-                    ang = math.radians(w * ang_full)
-                    ch = arm_chains[side]
-                    ox, oy = ch["sh_ox"], ch["sh_oy"]
-                    rx, ry = mx - ox, my - oy
-                    nx_ = ox + rx * math.cos(ang) - ry * math.sin(ang)
-                    ny_ = oy + rx * math.sin(ang) + ry * math.cos(ang) + w * 0.008 * max(0.0, a_s)
-                    pts.append((nx_, ny_))
-                jf_kfs.append((1.0, meshes["jacket_front"]["do"], normalize_to_warp(pts, bw_lat_bounds)))
-        mb.add_art_mesh(
-            "jacket_front",
-            part_body,
-            def_body_warp,
-            meshes["jacket_front"]["uvs"],
-            meshes["jacket_front"]["indices"],
-            [("ParamArmRShoulder", sh_keys), ("ParamArmLShoulder", sh_keys)],
-            jf_kfs,
-        )
 
     # 4e. Hands (do=511.5..512.6)
     for side in ("R", "L"):
@@ -1651,6 +1804,7 @@ def main():
             [(1.0, meshes["headband_ribbon"]["do"], normalize_to_warp(meshes["headband_ribbon"]["verts"], hb_bounds))],
         )
 
+    _flush_extras(float("inf"))     # extras above every core mesh (e.g. a hat on top of the headband)
     moc = mb.compile()
     moc.to_file(DIST / f"{NAME}.moc3")
     print(f"Wrote {DIST / f'{NAME}.moc3'} ({(DIST / f'{NAME}.moc3').stat().st_size} bytes)")

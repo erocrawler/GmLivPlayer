@@ -39,7 +39,12 @@ for fn, alias in aliases.items():
     if exp_path.is_file():
         params = {p.get("Id") for p in json.loads(exp_path.read_text("utf-8")).get("Parameters", [])}
     levels = [0, 1] if (alias in outfits or (params & BINARY_EXPR_PARAMS)) else [0, 0.5, 1]
-    exprs[alias] = {"file": f"expressions/{eid}.exp3.json", "levels": levels}
+    entry = {"file": f"expressions/{eid}.exp3.json", "levels": levels}
+    if alias in outfits:
+        blocked = [m for m in charcfg.OUTFITS.get(alias, {}).get("blocks_motions", []) if m in motions]
+        if blocked:
+            entry["blocksMotions"] = blocked
+    exprs[alias] = entry
 cfg = {"model": charcfg.NAME, "motions": motions, "expressions": dict(sorted(exprs.items())), "outfits": outfits}
 (D / f"{charcfg.NAME}.config.json").write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", "utf-8")
 print("wrote", D / f"{charcfg.NAME}.config.json", len(motions), "motions", len(exprs), "expressions")

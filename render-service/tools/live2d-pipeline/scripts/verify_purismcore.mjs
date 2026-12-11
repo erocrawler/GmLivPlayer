@@ -267,6 +267,29 @@ async function main() {
   const pDefaults = Array.from(model.parameters.defaultValues);
   const pMins = Array.from(model.parameters.minimumValues);
   const pMaxs = Array.from(model.parameters.maximumValues);
+  // Enforce invariant parameter contract defaults/ranges + appended ParamOutfit* constraints
+  const pIndex = Object.fromEntries(pIds.map((id, i) => [id, i]));
+  for (const [id, minV, maxV, defV] of [
+    ['ParamAngleX', -30, 30, 0], ['ParamAngleY', -30, 30, 0], ['ParamAngleZ', -30, 30, 0],
+    ['ParamBodyAngleX', -10, 10, 0], ['ParamBodyAngleY', -10, 10, 0], ['ParamBodyAngleZ', -10, 10, 0],
+    ['ParamEyeLOpen', 0, 1, 1], ['ParamEyeROpen', 0, 1, 1],
+    ['ParamMouthOpenY', 0, 1, 0], ['ParamMouthForm', -1, 1, 0],
+    ['ParamArmRShoulder', -1, 1, 0], ['ParamArmRElbow', -1, 1, 0],
+    ['ParamArmLShoulder', -1, 1, 0], ['ParamArmLElbow', -1, 1, 0],
+  ]) {
+    const idx = pIndex[id];
+    assert.ok(idx !== undefined, `missing core parameter ${id}`);
+    assert.equal(pMins[idx], minV, `${id} min`);
+    assert.equal(pMaxs[idx], maxV, `${id} max`);
+    assert.equal(pDefaults[idx], defV, `${id} default`);
+  }
+  for (let idx = 46; idx < pIds.length; idx++) {
+    const oid = pIds[idx];
+    assert.match(oid, /^ParamOutfit[A-Z][A-Za-z0-9_]*$/, `non-core param ${oid} must use ParamOutfit* naming`);
+    assert.equal(pMins[idx], 0, `${oid} min`);
+    assert.equal(pMaxs[idx], 1, `${oid} max`);
+    assert.equal(pDefaults[idx], 0, `${oid} default`);
+  }
 
   const dr = model.drawables;
   const dIds = Array.from(dr.ids);
@@ -397,10 +420,24 @@ async function main() {
   }
 
   // Strict semantic assertions on key requested expressions
-  // Outfit swaps: at weight 1 every "show" part is opaque and every "hide" part invisible; neutral is the reverse
+  // Outfit swaps: weight 0 & 1 plus step-switch at 0.49 vs 0.51 (zero cross-fade), plus blocksMotions propagation
   for (const [alias, od] of Object.entries(CFG.outfits || {})) {
     for (const n of od.show) { assert.equal(opOf(evaluatedExprs[alias], n), 1.0, `${alias}: ${n} shown`); assert.equal(opOf(neutralFrame, n), 0.0, `neutral: ${n} hidden`); }
     for (const n of od.hide) { assert.equal(opOf(evaluatedExprs[alias], n), 0.0, `${alias}: ${n} hidden`); assert.equal(opOf(neutralFrame, n), 1.0, `neutral: ${n} shown`); }
+    const stepOff = evaluateExpressions(model, pIds, pDefaults, pMins, pMaxs, expDefs, { [alias]: 0.49 }, {});
+    const stepOn = evaluateExpressions(model, pIds, pDefaults, pMins, pMaxs, expDefs, { [alias]: 0.51 }, {});
+    for (const n of od.show) {
+      assert.equal(opOf(stepOff, n), 0.0, `${alias} @0.49: ${n} hidden`);
+      assert.equal(opOf(stepOn, n), 1.0, `${alias} @0.51: ${n} shown`);
+    }
+    for (const n of od.hide) {
+      assert.equal(opOf(stepOff, n), 1.0, `${alias} @0.49: ${n} shown`);
+      assert.equal(opOf(stepOn, n), 0.0, `${alias} @0.51: ${n} hidden`);
+    }
+    if (Array.isArray(od.blocks_motions)) {
+      const expectedBlocked = od.blocks_motions.filter((m) => Object.hasOwn(cfg.motions || {}, m));
+      assert.deepEqual(cfg.expressions[alias].blocksMotions || [], expectedBlocked, `${alias} blocksMotions`);
+    }
   }
   assert.equal(opOf(evaluatedExprs.surprised, 'eye_L_circle'), 1.0);
   assert.equal(opOf(evaluatedExprs.surprised, 'eye_R_circle'), 1.0);

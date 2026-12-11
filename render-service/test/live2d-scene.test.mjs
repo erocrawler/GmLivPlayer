@@ -108,3 +108,38 @@ test('enforces allowed Live2D expression weight tiers when expressionLevels are 
     );
   }
 });
+
+test('emits W_SCENE_OUTFIT_MOTION warning when active outfit conflicts with blocked motion', () => {
+  const guardCaps = n => ({
+    motions: [{ alias: 'nod' }, { alias: 'hand_wave' }],
+    expressions: n === 'Plana' ? ['happy', 'coatDraped'] : ['happy'],
+    expressionLevels: n === 'Plana' ? { happy: [0, 0.5, 1], coatDraped: [0, 1] } : { happy: [0, 0.5, 1] },
+    outfitMotionGuards: n === 'Plana' ? { coatDraped: ['hand_wave'] } : {},
+  });
+  const gCtx = { ...ctx, live2dCaps: n => ['Arona', 'Plana'].includes(n) ? guardCaps(n) : null };
+
+  // Safe default look (coatDraped not set) + guarded motion -> zero warnings
+  const safe = {
+    schema: 'arona-scene/1', pre: 0.5, post: 0.5,
+    canvas: { width: 640, height: 360, fps: 10 }, background: { image: 'studio.png' },
+    actors: [{ id: 'a', live2d: 'Arona' }, { id: 'b', live2d: 'Plana' }],
+    timeline: [
+      { speaker: 'a', audio: 'a.wav', action: 'nod' },
+      { speaker: 'b', audio: 'b.wav', start: 1.2, action: 'hand_wave' },
+    ],
+  };
+  assert.deepEqual(validateScene(safe, gCtx).warnings, []);
+
+  // Safe unblocked motion (nod) even with coatDraped active -> zero warnings
+  const safeNod = structuredClone(safe);
+  safeNod.actors[1].expr = { coatDraped: 1 };
+  safeNod.timeline[1].action = 'nod';
+  assert.deepEqual(validateScene(safeNod, gCtx).warnings, []);
+
+  // Active coatDraped: 1 paired with hand_wave -> W_SCENE_OUTFIT_MOTION warning (both actor.actions & timeline[].action)
+  const warnActor = structuredClone(safe);
+  warnActor.actors[1].expr = { coatDraped: 1 };
+  warnActor.actors[1].actions = [{ t: 0.5, name: 'hand_wave' }];
+  const wRes = validateScene(warnActor, gCtx);
+  assert.equal(wRes.warnings.filter(w => w.code === 'W_SCENE_OUTFIT_MOTION').length, 2);
+});
