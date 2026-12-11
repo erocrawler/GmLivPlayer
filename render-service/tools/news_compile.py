@@ -13,6 +13,8 @@
 """
 import argparse, json, sys, urllib.request, urllib.error
 
+from news_voice import display_text
+
 # 固定事实由脚本强制，不信任 hydrogen 的输出（避免它自己改模型/比例/机位）：
 FIXED_ACTORS = [
     {'id': 'arona', 'vrm': 'arona_toon3c.vrm', 'name': 'アロナ', 'scale': 0.83},   # 与普拉娜等高（实测 425:424 px）
@@ -66,7 +68,7 @@ def build(sp, with_timing, starts, ends, info):
         d['actors'].append(x)
     prev = None
     for ln in lines:
-        t = {'speaker': ln['speaker'], 'audio': ln['audio'], 'text': ln.get('text', '')}
+        t = {'speaker': ln['speaker'], 'audio': ln['audio'], 'text': display_text(ln)}
         if prev is not None: t['gap'] = ln.get('gap', 0.35)
         for k in ('expr', 'action', 'to'):
             if ln.get(k): t[k] = ln[k]
@@ -123,6 +125,11 @@ def main():
     sp = json.load(open(a.screenplay, encoding='utf-8'))
     miss = [i for i, l in enumerate(sp['lines']) if not l.get('audio')]
     if miss: fail([{'path': 'lines[%d].audio' % i, 'message': 'audio not filled (TTS/upload first)'} for i in miss])
+    try:
+        for line in sp['lines']:
+            display_text(line)
+    except (KeyError, TypeError, ValueError) as e:
+        fail([{'path': 'lines', 'message': str(e)}])
     st, info = http(a.base, key, '/info')
     if st != 200: fail([{'message': '/info HTTP %d' % st}])
     d1 = build(sp, False, None, None, info)

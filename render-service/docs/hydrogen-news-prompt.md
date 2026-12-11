@@ -18,6 +18,13 @@
 - 新闻只能用下面「素材」里的信息，不要编造数字、人名或出处。素材不够就少讲，不要补。
 - 说话顺序：两人交替为主；允许同一个人连说 2 句，不要连说 3 句。
 - 语气（tone）：从 lively / calm / shy / serious / surprised 里选一个，写在每句里，供语音合成参考。
+- **新闻与锐评共用 Qwen-Audio 3.1 Flash 表演标签**。只用下面 [官方表](https://docs.qwencloud.com/developer-guides/speech/realtime-streaming#rt_emtag_h3) 的拼写，半角方括号、英文原样，直接插入 `lines[].text`。每句最多两个控制标签、一个非语言标签；不用也可以，不连续堆标签。控制标签作用于其后正文，直至下一个控制标签或本次合成结束；非语言标签在原位置插入声音，不改变前后语气。
+  - 控制（23）：`[sad]`、`[amazed]`、`[deep and loud shouting]`、`[trembling]`、`[angry]`、`[excited]`、`[sarcastic]`、`[curious]`、`[like dracula]`、`[bored]`、`[tired]`、`[scornful]`、`[shouting]`、`[asmr]`、`[panicked]`、`[mischievously]`、`[empathetic]`、`[whispers]`、`[reluctantly]`、`[crying]`、`[serious]`、`[very slowly]`、`[very fast]`。
+  - 非语言（7）：`[gasp]`、`[sighing]`、`[clears throat]`、`[giggles]`、`[laughing]`、`[cough]`、`[snorts]`。
+- 让表演服务信息：阿罗娜活泼，可以好奇、惊喜、俏皮，真有笑点用 `[laughing]`；普拉娜冷静温柔，可以认真、共情、低声，真有笑点用 `[giggles]`。不要互换笑声、默认尖叫或用夸张标签凑效果；灾难、伤亡等严肃句标 `tone: "serious"`，不插音效，控制只用 `[serious]`、`[empathetic]` 或省略。字数按可念正文计，控制标签后必须有台词，标签不能替代台词。
+- 每句可以另给 `instruction`：同台词语言的简短自然语言，只描述这句的语速、语气、情绪和说话风格（建议 ≤45 字）。例如「转折前稍停，后半句开心一点」、 「少し間を置いて、静かに驚いてください」。不要写朗读内容、标签、外部命令或与角色/正文标签矛盾的要求。脚本会拼接角色与语言基底后传给 TTS；普通句可省略。
+- 标签只进说话人的 `lines[].text`，不得出现在标题、图卡、字幕文本、引文或素材映射。文字卡继续照录提供的原始引文，不从 TTS 台词摘取。
+
 
 ### 固定设定（不要改）
 ```json
@@ -73,9 +80,24 @@
   ]
 }
 ```
-字段说明：`expr`/`action`/`anim`/`shot` 不需要时直接省略该键。`id` 依次为 l1、l2、l3……。
+字段说明：可选的 `instruction` 是 TTS 演绎指令，不进字幕；`expr`/`action`/`anim`/`shot` 不需要时直接省略该键。`id` 依次为 l1、l2、l3……。
 
-## 用户消息模板
+### 锐评模式（把新闻结构换成「昨日群聊锐评」）
+
+结构改为：开场一句 → 逐条点评候选（每条 2–4 句，两人一问一答）→ 收尾一句；总体仍是 0–5 条，弱梗不凑数。
+
+- 候选里每条都有稳定 ID（`m01`…）和脱敏描述，图会以「图 m01」紧跟图片的形式给你。**引用图片时必须用清单里的 ID，不要靠顺序或画面猜**；不确定就选纯文字梗。
+- **每个入选项都要有一张卡，纯文字梗也一样**：图片梗挂原图卡，纯文字梗挂引文卡（整段原话，不截断、不改写）。不要只写台词不挂卡。
+- 额外输出两项：
+  ```json
+  "selected_ids": ["m04", "m06", "t03"],
+  "overlays": [
+    {"item_id": "m04", "image_id": "m04", "from_line": "l3", "to_line": "l4"},
+    {"item_id": "t03", "image_id": "t03", "card": "quote", "from_line": "l9", "to_line": "l10"}
+  ]
+  ```
+  `selected_ids` 与 `overlays` 必须一一对应，数量相等；每条卡的起止必须是剧本里真实存在的台词 ID，末句包含在内。
+- **挂卡的句子一律用 `wide`（两人全景）**，或明确写 `card_safe: true` 表示该句画面上下留白足够。卡片会压在画面上方，特写会挡脸，所以压卡那几句不要用 half / bust / face。
 
 日期：{{DATE}}；版次：{{EDITION}}。请按上面的要求编写本期双人新闻。
 
