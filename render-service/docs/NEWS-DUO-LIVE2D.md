@@ -59,3 +59,8 @@ python3 render-service/tools/news_live2d.py --scene scene.json --out scene-l2d.j
 - 没有 3D 房间背景、没有滤镜、没有全身动画、没有命名镜头视角；只有「说话人特写 / 两人全景」两种镜头。
 - 动作只有上面 5 个，表情的半权重档位比 VRM 少。
 - 渲染每个角色约占 100 MiB 显存，双人场景远低于门槛。
+
+### 持久索引脚本（优先于旧的 /tmp 路径）
+
+搜料前运行 `python3 render-service/tools/news_index.py read --group 230937489 --date YYYY-MM-DD`，把「上期已播」和「历史主题」加入发给 Hydrogen 的素材；无记录就标无。
+发群时保存完整上传回执为 receipt.json。确认送达后立刻运行 `python3 render-service/tools/news_index.py record --group 230937489 --date YYYY-MM-DD --meta final-edition.json --receipt receipt.json`。元数据是实际发出版本的 date、version、title、summary、topics，可附 weather、commentary（仅摘要、来源键和哈希）、sent_at_cst。默认读写 /AstrBot/data/news/delivered，不写 /tmp。无 file_id 时先查群文件回执，不重发、不伪造索引。若走原生视频消息，须在原群历史核对视频段和发送时间后，才可用 `kind: verified_video`、字符串 `group_id` 和 `message_id` 记录。每期先执行 read，不再沿用任务旧说明中的 /tmp 路径。
