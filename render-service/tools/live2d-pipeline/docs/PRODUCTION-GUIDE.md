@@ -29,6 +29,10 @@
 7. 上传：`python3 render-client.py upload-live2d <模型名> <目录或zip> [--overwrite]`；覆盖线上模型前先备份线上目录。
 
 ## 4. 已踩过的坑（别重复）
+- **半披外套 / 宽松袖穿模（Normalized Rig vs 服装扩展护栏）**：不要在 `build_live2d.py` 里按角色名硬编码特判，也不要修改 46 个核心 `STANDARD_PARAMS` 或 `motion_lib` 契约。按三类上身版型处理：
+  - **贴身袖**（水手服/西装，如 Arona）：走标准 50 core parts 两段手臂。
+  - **长/宽袖**（如 Plana 穿袖版）：用 `tuning.elbow` 截断淡入与 `motion_params` 收窄举臂幅度，并用 `check_arm_geometry.py` 检视 0°/60°/90°。
+  - **半披外套/斗篷**：保持**不穿模的常服形态为默认服装（0）**；把额外的非核心部件声明在 `configs/<角色>.json` 的 `extra_parts`（`bind`: `body`/`head`/`arm_*_upper`/`arm_*_lower`/`jacket_lapel`），再通过 `outfits`（`ParamOutfit*` 在 0.5 阶跃切换 + `blocks_motions`）开放切换与动作冲突告警（`W_SCENE_OUTFIT_MOTION`）。
 - **左右手/掌背**：静止系手指朝下，想让角色右手举起后“掌心朝观众、拇指朝身体中线”，下垂参考里拇指要在**外侧**；提示词写成“拇指靠身体”会得到手背/左手形。左手 = 右手整张水平翻转。用 `check_hands.py` 看裁图，**不要信 VLM 的左右手判断**（同图问两次答案会反）。
 - **指向动作被 9:16 画面切掉指尖**：线上 Live2D 任务强制竖屏，手臂水平伸出会出画；改成斜上举（肩 0.60 / 肘 0.50 量级，具体见各角色 `motion_params`）。
 - **look_left/right 不会回正**：它们 `hold_end`，末值留在 ∓21.9；已新增 `look_front`（头角度、身体、眼球三条恒 0，淡入过渡，不写死起始姿势，无口型曲线）。动作单上传：`PUT /live2d/<模型>/motions/look_front`。

@@ -125,7 +125,7 @@ export function validateScene(body, ctx) {
       else {
         const c = ctx.live2dCaps?.(a.live2d);
         if (!c) err('E_SCENE_ACTOR_MODEL', `${p}.live2d`, `unknown Live2D model "${a.live2d}"`);
-        else caps = { expressions: c.expressions, expressionLevels: c.expressionLevels, actions: c.motions.map(m => m.alias) };
+        else caps = { expressions: c.expressions, expressionLevels: c.expressionLevels, outfitMotionGuards: c.outfitMotionGuards || {}, actions: c.motions.map(m => m.alias) };
       }
       for (const key of ['move', 'animations']) if (a[key] !== undefined)
         err('E_SCENE_SCHEMA', `${p}.${key}`, `${key} is not supported for Live2D; use model action aliases`);
@@ -420,6 +420,31 @@ export function validateScene(body, ctx) {
   bail();
   const speakersWithLines = new Set(lines.map((l) => l.speaker));
   for (const a of actors) if (!speakersWithLines.has(a.id)) warn('E_SCENE_ACTOR_SILENT', `actors.${a.id}`, `actor "${a.id}" has no lines (no speech track)`);
+  if (live2d) {
+    for (const a of actors) {
+      const guards = a.caps?.outfitMotionGuards;
+      if (!guards || !Object.keys(guards).length) continue;
+      for (const act of a.actions || []) {
+        for (const [outfit, blocked] of Object.entries(guards)) {
+          if ((a.expr?.[outfit] ?? 0) > 0 && Array.isArray(blocked) && blocked.includes(act.name)) {
+            warn('W_SCENE_OUTFIT_MOTION', `actors[${a.idx}].actions`, `actor "${a.id}" outfit "${outfit}" may clip with motion "${act.name}"`);
+          }
+        }
+      }
+    }
+    lines.forEach((l, i) => {
+      if (!l.action) return;
+      const who = byId.get(l.speaker);
+      const guards = who?.caps?.outfitMotionGuards;
+      if (!guards) return;
+      const effective = { ...who.expr, ...l.expr };
+      for (const [outfit, blocked] of Object.entries(guards)) {
+        if ((effective[outfit] ?? 0) > 0 && Array.isArray(blocked) && blocked.includes(l.action)) {
+          warn('W_SCENE_OUTFIT_MOTION', `timeline[${i}].action`, `actor "${l.speaker}" outfit "${outfit}" may clip with motion "${l.action}"`);
+        }
+      }
+    });
+  }
   const scene = {
     schema: SCENE_SCHEMA, canvas: { ...canvas, orientation }, pre, post, gain, background, layout: { template: tpl, orientation },
     actors: actors.map((a) => ({ id: a.id, name: a.name, ...(live2d ? { live2d: a.live2d } : { vrm: a.vrm }), idle: a.idle, expr: a.expr, place: place[a.id], ...(lookOf.has(a.id) && { look: lookOf.get(a.id) }), ...(a.move.length && { move: a.move }), ...(a.animations.length && { animations: a.animations }), ...(a.actions.length && { actions: a.actions }) })),

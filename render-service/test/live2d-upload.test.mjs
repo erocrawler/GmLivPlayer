@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { createLive2dModelRoutes, resolveExpressionLevels, UPLOADED_MARKER } from '../live2d-upload.mjs';
+import { createLive2dModelRoutes, resolveExpressionLevels, resolveOutfitMotionGuards, UPLOADED_MARKER } from '../live2d-upload.mjs';
 
 const VALID_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
 const VALID_MOC3 = Buffer.concat([Buffer.from('MOC3\x02\x00\x00\x00', 'ascii'), Buffer.alloc(64)]);
@@ -158,6 +158,7 @@ function createHarness(over = {}) {
       expressions: Object.keys(cfg.expressions || {}),
       expressionLevels: resolveExpressionLevels(live2dDir(n), cfg),
       outfits: Array.isArray(cfg.outfits) ? cfg.outfits.slice() : [],
+      outfitMotionGuards: resolveOutfitMotionGuards(cfg),
     };
   };
   const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
@@ -497,6 +498,76 @@ test('expressionLevels infer binary [0,1] vs graded [0,0.5,1], preserve valid ex
       const br = await call(h, 'PUT', '/live2d/TierBot?overwrite=1', makeZip(badEntries));
       assert.equal(br.status, 400, `expected 400 for levels ${JSON.stringify(badLevels)}`);
     }
+    assertNoLeftoverStaging(h);
+  } finally { h.close(); }
+});
+
+test('blocksMotions validates outfit-only + known motions and exposes outfitMotionGuards', async () => {
+  const h = await createHarness();
+  try {
+    const baseEntries = [
+      {
+        name: 'GuardBot.model3.json',
+        data: JSON.stringify({
+          Version: 3,
+          FileReferences: { Moc: 'GuardBot.moc3', Textures: ['tex.png'], DisplayInfo: 'GuardBot.cdi3.json' },
+        }),
+      },
+      { name: 'GuardBot.moc3', data: VALID_MOC3 },
+      { name: 'tex.png', data: VALID_PNG },
+      { name: 'GuardBot.cdi3.json', data: makeCdi(['ParamAngleX', 'ParamOutfitCoatDrape', 'ParamEyeStar']) },
+      { name: 'motions/idle.motion3.json', data: makeMotion(true) },
+      { name: 'motions/hand_wave.motion3.json', data: makeMotion(false) },
+      { name: 'expressions/coatDraped.exp3.json', data: makeExp('ParamOutfitCoatDrape', 1) },
+      { name: 'expressions/starEyes.exp3.json', data: makeExp('ParamEyeStar', 1) },
+    ];
+    const withCfg = cfg => [
+      ...baseEntries,
+      { name: 'GuardBot.config.json', data: JSON.stringify(cfg) },
+    ];
+
+    const ok = await call(h, 'PUT', '/live2d/GuardBot', makeZip(withCfg({
+      model: 'GuardBot',
+      motions: {
+        idle: { file: 'motions/idle.motion3.json', loop: true },
+        hand_wave: { file: 'motions/hand_wave.motion3.json', loop: false },
+      },
+      expressions: {
+        coatDraped: { file: 'expressions/coatDraped.exp3.json', blocksMotions: ['hand_wave'] },
+        starEyes: { file: 'expressions/starEyes.exp3.json' },
+      },
+      outfits: ['coatDraped'],
+    })));
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    const g = await call(h, 'GET', '/live2d/GuardBot');
+    assert.equal(g.status, 200);
+    assert.deepEqual(g.body.outfitMotionGuards, { coatDraped: ['hand_wave'] });
+
+    // Non-outfit expression with blocksMotions -> 400
+    const nonOutfit = await call(h, 'PUT', '/live2d/GuardBot?overwrite=1', makeZip(withCfg({
+      model: 'GuardBot',
+      motions: {
+        idle: { file: 'motions/idle.motion3.json', loop: true },
+        hand_wave: { file: 'motions/hand_wave.motion3.json', loop: false },
+      },
+      expressions: {
+        coatDraped: { file: 'expressions/coatDraped.exp3.json' },
+        starEyes: { file: 'expressions/starEyes.exp3.json', blocksMotions: ['hand_wave'] },
+      },
+      outfits: ['coatDraped'],
+    })));
+    assert.equal(nonOutfit.status, 400);
+
+    // Unknown motion in blocksMotions -> 400
+    const unknownMotion = await call(h, 'PUT', '/live2d/GuardBot?overwrite=1', makeZip(withCfg({
+      model: 'GuardBot',
+      motions: { idle: { file: 'motions/idle.motion3.json', loop: true } },
+      expressions: {
+        coatDraped: { file: 'expressions/coatDraped.exp3.json', blocksMotions: ['missing_wave'] },
+      },
+      outfits: ['coatDraped'],
+    })));
+    assert.equal(unknownMotion.status, 400);
     assertNoLeftoverStaging(h);
   } finally { h.close(); }
 });

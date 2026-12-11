@@ -5,7 +5,7 @@ import { checkBg3dConfig, roomView } from './bg3d-config.mjs';
 import { parseFilter as parseFilterShared } from './fx-config.mjs';   // the `filter` reading, shared with POST /scenes
 import { createScenes } from './scenes.mjs';   // POST /scenes (arona-scene/1): shared VRM scenes or composited Live2D actors; /jobs rendering is independent
 import { vowelTrack } from './vowel-track.mjs';
-import { checkMotion3, createLive2dModelRoutes, resolveExpressionLevels, isAllowedWeight } from './live2d-upload.mjs';
+import { checkMotion3, createLive2dModelRoutes, resolveExpressionLevels, resolveOutfitMotionGuards, isAllowedWeight } from './live2d-upload.mjs';
 const ROOT=process.env.RENDER_ROOT||'/workspace/plana-render', PLAYER=ROOT+'/player', ASSETS=ROOT+'/assets', JOBS=ROOT+'/jobs';
 const PORT=+(process.env.PORT||18189), INTERNAL=+(process.env.INTERNAL_PORT||18190);
 const KEY=fs.readFileSync(ROOT+'/.key','utf8').trim();
@@ -111,7 +111,8 @@ const live2dCaps=name=>{ const cfg=live2dConfig(name); if(!cfg) return null;
            motions:Object.entries(cfg.motions||{}).map(([alias,v])=>({alias,loop:!!v.loop,uploaded:Object.hasOwn(up,alias)})),
            expressions:Object.keys(cfg.expressions||{}),
            expressionLevels:resolveExpressionLevels(live2dDir(name),cfg),
-           outfits:Array.isArray(cfg.outfits)?cfg.outfits.slice():[] };
+           outfits:Array.isArray(cfg.outfits)?cfg.outfits.slice():[],
+           outfitMotionGuards:resolveOutfitMotionGuards(cfg) };
 };
 // Actions every VRM/LivLiv character supports (validate() enforces exactly
 // this list). Shared with /info so an agent learns them from the API.
