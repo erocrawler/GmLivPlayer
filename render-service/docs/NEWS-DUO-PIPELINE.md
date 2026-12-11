@@ -57,7 +57,7 @@
 - 变量缺一个就停，不要留空发出去。
 
 ### 步骤 3：调 hydrogen
-- 用 `gemini-api`（`/home/erocrawler/AstrBot/data/bin/gemini-api`），key **固定**：`/AstrBot/data/cmd_config.json` → `provider_sources` 里 `id=google_gemini` 的 `key` 列表，**取末四位是 `xyBg` 的那一把（duo 指定的收费 key），不要用列表第 0 个（末四位 DqqA，非收费）**；`export GEMINI_API_KEY=该值`，不打印、不贴群。key 没找到 = 停，告诉 duo。
+- 用 `gemini-api`（`/home/erocrawler/AstrBot/data/bin/gemini-api`），key 取自 `/AstrBot/data/cmd_config.json` → `provider_sources` 里 `id=google_gemini` 的 `key` 列表（2026-12-11 轮换后只有一把，就是 duo 的收费 key；免费那把已删）；`export GEMINI_API_KEY=该值`，不打印、不贴群。列表为空、请求返回 401/403 = 停，告诉 duo；不要去找别的 key 顶替，也不要改用其他提供商。
 - 要求只返回一个 JSON 对象（格式见提示词）。把原始返回存成 `sp_raw.json` 留档。
 - 503 / 超时：等 20 秒重试，最多 2 次；还不行 → 停，贴报错给 duo。
 
@@ -197,3 +197,8 @@ python3 render-service/tools/news_compile.py --screenplay sp.json --out scene.js
 - 使用执行机上仅执行者可读、跨期保留的本地目录 `news/delivered/<群号>/<YYYY-MM-DD>.json`（日期是 Asia/Shanghai 的早报期号，目录设在仓库之外）。不要进 Git、网页或公开图床，不记录原始聊天、图片文件、成员信息、鉴权或临时链接。
 - **只在步骤 9 拿到成功回执后**（`retcode: 0` 且带 `file_id`），用同目录临时文件加原子改名写入。记录期号、送达时间及回执、实际版本（`news_only` 或 `news_and_commentary`）、实播新闻摘要及主题键/来源、实播天气及比较口径、入播锐评的来源消息键和实际展示的图片 SHA-256（从候选表映射回原图哈希）。未发送、送审、草稿、落选素材和回退掉的附加段不算已播。
 - 下期只读同群：最近一期送达索引用来承接；历史索引用来滤掉同一新闻主题（有实质进展除外）、已播消息与已播图。文件缺失或损坏就记原因并继续做新闻，不把未经确认的记录当成已播。
+
+### 持久索引脚本（优先于旧的 /tmp 路径）
+
+搜料前运行 `python3 render-service/tools/news_index.py read --group 230937489 --date YYYY-MM-DD`，把「上期已播」和「历史主题」加入发给 Hydrogen 的素材；无记录就标无。
+发群时保存完整上传回执为 receipt.json。确认送达后立刻运行 `python3 render-service/tools/news_index.py record --group 230937489 --date YYYY-MM-DD --meta final-edition.json --receipt receipt.json`。元数据是实际发出版本的 date、version、title、summary、topics，可附 weather、commentary（仅摘要、来源键和哈希）、sent_at_cst。默认读写 /AstrBot/data/news/delivered，不写 /tmp。无 file_id 时先查群文件回执，不重发、不伪造索引。若走原生视频消息，须在原群历史核对视频段和发送时间后，才可用 `kind: verified_video`、字符串 `group_id` 和 `message_id` 记录。每期先执行 read，不再沿用任务旧说明中的 /tmp 路径。
