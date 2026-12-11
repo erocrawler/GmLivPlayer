@@ -174,14 +174,19 @@ test('every shipped example validates, rooms too; the camera / filter examples r
     anchors: { 'desk15-seat': { x: 12.54, z: 13.45, y: 0.34, yaw: 0 }, 'desk15-side': { x: 15.56, z: 11.87, y: 0, yaw: 0 } } } } : null);
   const ctx = fakeCtx({ vrmCaps: () => caps, audioInfo: () => ({ dur: 1.5, rate: 24000 }), hasBg: () => true, hasAnimation: () => true, roomCaps });
   const seen = {};
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json') && !/screenplay/.test(x))   // screenplays (news-duo-screenplay.json) are hydrogen's input to tools/news_compile.py, not scene requests
+   ) {
     const { scene } = validateScene(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')), ctx); seen[f] = scene;
-    const wantsCamera = /camera|speaker/.test(f), wantsFilter = /filter|camera/.test(f) && f !== 'duo-room-camera.json';
+    // The lookat-camera-filter fixture has only a fixed camera.view; that normalizes to scene.view.
+    const fixedView = f === 'duo-room-lookat-camera-filter.json';
+    const wantsCamera = !fixedView && /camera|speaker/.test(f);
+    const wantsFilter = /filter|camera/.test(f) && f !== 'duo-room-camera.json';
+    if (fixedView) assert.equal(scene.view.zoom, 2.1, `${f}: fixed view`);
     assert.equal(!!scene.camera, wantsCamera, `${f}: camera`); assert.equal(!!scene.filter, wantsFilter, `${f}: filter`);
   }
   assert.ok(Object.keys(seen).length >= 16);
   assert.equal(seen['duo-room-camera.json'].camera.keys.length, 3); assert.equal(seen['duo-room-camera.json'].camera.keys[0].focus, 'arona');
-  assert.equal(seen['news-duo-camera.json'].camera.mode, 'speaker'); assert.ok(seen['news-duo-camera.json'].camera.keys.length >= 4); assert.equal(seen['news-duo-camera.json'].filter.grade, 0.5);
+  assert.equal(seen['duo-dialogue-camera.json'].camera.mode, 'speaker'); assert.ok(seen['duo-dialogue-camera.json'].camera.keys.length >= 4); assert.equal(seen['duo-dialogue-camera.json'].filter.grade, 0.5);
 });
 
 test('focus height: the tallest actor in the scene is the reference, a shorter one lowers the camera by the difference', () => {

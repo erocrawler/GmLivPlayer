@@ -1,5 +1,5 @@
 // runScene() under failure, with a FAKE Chromium (no GPU, no browser): what happens to the shared queue, the disk and the logs when the page or ffmpeg misbehaves.
-// The real-browser counterpart is tools/fault-tests.mjs (npm-free: `node tools/fault-tests.mjs`, see docs/ARONA-GUIDE.md / README "Tests").
+// The real-browser counterpart is tools/fault-tests.mjs (npm-free: `node tools/fault-tests.mjs`, see docs/AGENT-GUIDE.md / README "Tests").
 import test from 'node:test'; import assert from 'node:assert/strict'; import { EventEmitter } from 'node:events'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { createScenes } from '../scenes.mjs';
 import { writeWav } from '../audio-mix.mjs';

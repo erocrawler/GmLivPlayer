@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { createLive2dModelRoutes, UPLOADED_MARKER } from '../live2d-upload.mjs';
+import { createLive2dModelRoutes, resolveExpressionLevels, UPLOADED_MARKER } from '../live2d-upload.mjs';
 
 const VALID_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
 const VALID_MOC3 = Buffer.concat([Buffer.from('MOC3\x02\x00\x00\x00', 'ascii'), Buffer.alloc(64)]);
@@ -156,6 +156,7 @@ function createHarness(over = {}) {
       uploaded: routes.isUploadedModel(n),
       motions: Object.entries(cfg.motions || {}).map(([alias, v]) => ({ alias, loop: !!v.loop, uploaded: false })),
       expressions: Object.keys(cfg.expressions || {}),
+      expressionLevels: resolveExpressionLevels(live2dDir(n), cfg),
       outfits: Array.isArray(cfg.outfits) ? cfg.outfits.slice() : [],
     };
   };
@@ -318,6 +319,7 @@ test('wrapped zip without config.json auto-generates config, renames model3, pre
     ]);
     assert.deepEqual(g.body.expressions, ['glasses', 'starEyes']);
     assert.deepEqual(g.body.outfits, ['glasses']);
+    assert.deepEqual(g.body.expressionLevels, { glasses: [0, 1], starEyes: [0, 0.5, 1] });
     assert.equal(fs.existsSync(path.join(h.live2dDir('TargetName'), 'TargetName.model3.json')), true);
     assertNoLeftoverStaging(h);
   } finally { h.close(); }
@@ -408,9 +410,10 @@ test('security, zip safety, validation, disk, and cap rejections leave zero stra
   } finally { h.close(); }
 });
 
-test('real normalized Arona bundle uploads cleanly with exact counts and zero warnings', async () => {
-  const aronaDir = '/home/openclaw/.gemini/antigravity-cli/scratch/arona-live2d-proto/dist/Arona';
-  if (!fs.existsSync(aronaDir)) return;
+test('real normalized model bundle uploads cleanly with exact counts and zero warnings', async (t) => {
+  // Needs a real, already normalized bundle on disk (never committed to git): LIVE2D_TEST_BUNDLE=<dir of one model>.
+  const aronaDir = process.env.LIVE2D_TEST_BUNDLE;
+  if (!aronaDir || !fs.existsSync(aronaDir)) { t.skip('set LIVE2D_TEST_BUNDLE=<dir of a normalized Live2D bundle> to run'); return; }
 
   const entries = [];
   const walk = (dir) => {
@@ -429,11 +432,71 @@ test('real normalized Arona bundle uploads cleanly with exact counts and zero wa
     const r = await call(h, 'PUT', '/live2d/Arona', makeZip(entries));
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.generatedConfig, false);
-    assert.equal(r.body.motions, 8);
+    assert.equal(r.body.motions, Object.keys(JSON.parse(fs.readFileSync(path.join(aronaDir, "Arona.config.json"), "utf8")).motions).length);
     assert.equal(r.body.expressions, 20);
     assert.equal(r.body.outfits, 0);
     assert.deepEqual(r.body.warnings, []);
     assert.equal(h.live2dCaps('Arona').uploaded, true);
+    assertNoLeftoverStaging(h);
+  } finally { h.close(); }
+});
+
+test('expressionLevels infer binary [0,1] vs graded [0,0.5,1], preserve valid explicit levels, and reject bad config.levels', async () => {
+  const h = await createHarness();
+  try {
+    const entries = [
+      {
+        name: 'TierBot.model3.json',
+        data: JSON.stringify({
+          Version: 3,
+          FileReferences: { Moc: 'TierBot.moc3', Textures: ['tex.png'], DisplayInfo: 'TierBot.cdi3.json' },
+        }),
+      },
+      { name: 'TierBot.moc3', data: VALID_MOC3 },
+      { name: 'tex.png', data: VALID_PNG },
+      { name: 'TierBot.cdi3.json', data: makeCdi(['ParamAngleX', 'ParamEyeHide', 'ParamEyeHau', 'ParamEyeRelaxed', 'Clothes1']) },
+      { name: 'motions/idle.motion3.json', data: makeMotion(true) },
+      { name: 'expressions/hauEyes.exp3.json', data: makeExp('ParamEyeHau', 1) },
+      { name: 'expressions/relaxed.exp3.json', data: makeExp('ParamEyeRelaxed', 1) },
+      { name: 'expressions/coat.exp3.json', data: makeExp('Clothes1', 1) },
+      {
+        name: 'TierBot.config.json',
+        data: JSON.stringify({
+          model: 'TierBot',
+          motions: { idle: { file: 'motions/idle.motion3.json', loop: true } },
+          expressions: {
+            hauEyes: { file: 'expressions/hauEyes.exp3.json' },
+            relaxed: { file: 'expressions/relaxed.exp3.json', levels: [0, 0.5, 1] },
+            coat: { file: 'expressions/coat.exp3.json' },
+          },
+          outfits: ['coat'],
+        }),
+      },
+    ];
+    const r = await call(h, 'PUT', '/live2d/TierBot', makeZip(entries));
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+
+    const g = await call(h, 'GET', '/live2d/TierBot');
+    assert.equal(g.status, 200);
+    assert.deepEqual(g.body.expressionLevels, {
+      hauEyes: [0, 1],
+      relaxed: [0, 0.5, 1],
+      coat: [0, 1],
+    });
+
+    for (const badLevels of [[0.2, 0.8], [0, 1.5], [0, 0.8, 0.4, 1], [0, 0.5, 0.5, 1]]) {
+      const badEntries = entries.map(e => !e.name.endsWith('.config.json') ? e : {
+        ...e,
+        data: JSON.stringify({
+          model: 'TierBot',
+          motions: { idle: { file: 'motions/idle.motion3.json', loop: true } },
+          expressions: { relaxed: { file: 'expressions/relaxed.exp3.json', levels: badLevels } },
+          outfits: [],
+        }),
+      });
+      const br = await call(h, 'PUT', '/live2d/TierBot?overwrite=1', makeZip(badEntries));
+      assert.equal(br.status, 400, `expected 400 for levels ${JSON.stringify(badLevels)}`);
+    }
     assertNoLeftoverStaging(h);
   } finally { h.close(); }
 });

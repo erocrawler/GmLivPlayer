@@ -1,0 +1,24 @@
+{
+  "expressions": {
+    "angry.exp3.json": "angry",
+    "blush.exp3.json": "blush",
+    "cry.exp3.json": "cry",
+    "faceShadow.exp3.json": "faceShadow",
+    "gloom.exp3.json": "gloom",
+    "happy.exp3.json": "happy",
+    "hauEyes.exp3.json": "hauEyes",
+    "jitome.exp3.json": "jitome",
+    "jitomeEyes.exp3.json": "jitomeEyes",
+    "relaxed.exp3.json": "relaxed",
+    "roundEyes.exp3.json": "roundEyes",
+    "sad.exp3.json": "sad",
+    "shy.exp3.json": "shy",
+    "smile.exp3.json": "smile",
+    "smileEyes.exp3.json": "smileEyes",
+    "spiralEyes.exp3.json": "spiralEyes",
+    "starEyes.exp3.json": "starEyes",
+    "surprised.exp3.json": "surprised",
+    "sweat.exp3.json": "sweat",
+    "wobbleMouth.exp3.json": "wobbleMouth"
+  }
+}

@@ -139,6 +139,25 @@ hand-rigged.
 
 The same `/live/<id>` page has a transparent background and works as an OBS Browser Source.
 
+## Render service (this fork)
+
+This fork adds [`render-service/`](render-service/), an offline video renderer built on the player. It is a Node HTTP
+service that drives headless Chromium frame by frame, then muxes the frames and an audio track with ffmpeg into an MP4.
+It is not part of the npm package.
+
+- Three character backends behind one `POST /jobs`: **VRM**, **LivLiv** and **Live2D** (rendered with the bundled
+  PurismCore). Several actors in one scene: `POST /scenes`.
+- Live2D models can be uploaded as a zip (`PUT /live2d/<model>`), inspected and deleted over the API; individual
+  motions can be added the same way. Pre-placed third-party models are protected.
+- A reference pipeline for making Live2D models from aligned RGBA parts is in
+  [`render-service/tools/live2d-pipeline/`](render-service/tools/live2d-pipeline/). It is an offline tool, not part of
+  deployment, and the generated models are not committed here.
+
+Start with [`render-service/README.md`](render-service/README.md) (API, host layout, deployment and tests). For an
+agent or client that submits jobs, [`render-service/docs/AGENT-GUIDE.md`](render-service/docs/AGENT-GUIDE.md) is the
+guide for multi-actor scenes. The render service needs a Chromium and ffmpeg and a shared secret in a key file; it
+does not run in the browser.
+
 ## Develop
 
 ```sh

@@ -28,7 +28,7 @@ are in [docs/DEPLOY-3090.md](docs/DEPLOY-3090.md). Multi-actor scenes (`POST /sc
 their tests: **`bash tools/test.sh`** runs the unit tests (`node --test "test/*.test.mjs"`, plain Node, no dependencies, ~2 s);
 **`bash tools/test.sh --fault`** adds the real-browser fault injection (`tools/fault-tests.mjs`: per-frame timeout, loop budget, unloadable VRM,
 missing page module, hung ffmpeg + queue release; needs a Chromium, ffmpeg and a dir with the player's `node_modules`/`dist-multi` — it says what is missing and exits 2 instead of failing).
-[docs/ARONA-GUIDE.md](docs/ARONA-GUIDE.md) is the plain-language how-to for Arona (the QQ bot: when to use `/scenes`, the full flow, the error codes, the morning-news duo).
+[docs/AGENT-GUIDE.md](docs/AGENT-GUIDE.md) is the step-by-step guide for agents using the render service: when to use `/scenes` or `/jobs`, how to validate and submit jobs, and how to handle errors.
 `docs/SYNC-2026-12-01.md` records how this directory was brought in line with the host.
 
 `dist-multi` is the library build: `npx vite build --outDir dist-multi`. Node dependencies of the service: `playwright-core`.
@@ -169,6 +169,11 @@ Live2D. See `job-example-live2d.json`.
   Outfits are ordinary expression aliases and work in a job's `timeline` like any other expression.
 - Individual motions can also be uploaded/deleted on existing models via `PUT /live2d/<model>/motions/<alias>` and `DELETE /live2d/<model>/motions/<alias>`.
 - Credit is fixed server-side per model (`LIVE2D_CREDIT` overrides any config value for protected third-party models like `DSGongpi`; uploaded models may set `config.credit` or fall back to `模型: ${id} (Live2D)`). The `DSGongpi` wording is the plan's draft; M0 (authorization + final wording) is still pending.
+
+## Live2D scenes
+
+[Live2D scene guide](docs/live2d-scenes.md) and [two-actor example](scene-example-live2d-duo.json): use `POST /scenes` with
+`actors[].live2d`, flat backgrounds, and optional `camera2d` for wide and close shots.
 
 ## VRM / LivLiv capabilities in `/info`
 

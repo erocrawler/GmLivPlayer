@@ -14,6 +14,61 @@ export const L2D_MAX_FILES = 256;
 export const L2D_MAX_FILE_BYTES = 64 * 1024 * 1024;
 export const L2D_MAX_TOTAL_BYTES = 200 * 1024 * 1024;
 export const UPLOADED_MARKER = '.uploaded_model.json';
+export const BINARY_EXPR_PARAMS = new Set(['ParamEyeHide', 'ParamEyeCircle', 'ParamEyeHau', 'ParamEyeSmileArc', 'ParamEyeSpiral', 'ParamMouthWobble']);
+export const BINARY_LEVELS = [0, 1];
+export const GRADED_LEVELS = [0, 0.5, 1];
+
+/** Validate sorted expression weight tiers (in [0, 1], starting at 0, ending at 1, max 5 entries). */
+export function normalizeLevels(levels) {
+  if (!Array.isArray(levels) || levels.length < 2 || levels.length > 5) {
+    throw new Error('expression levels must be an array of 2..5 numbers');
+  }
+  const out = [];
+  for (let i = 0; i < levels.length; i++) {
+    const x = levels[i];
+    if (!isFiniteNum(x) || x < 0 || x > 1) throw new Error('expression levels must be numbers in [0, 1]');
+    if (i > 0 && x <= levels[i - 1]) throw new Error('expression levels must be strictly increasing');
+    out.push(x);
+  }
+  if (out[0] !== 0 || out[out.length - 1] !== 1) throw new Error('expression levels must include 0 and 1');
+  return out;
+}
+
+/** Infer allowed weight tiers for one `.exp3.json` object (`[0, 1]` binary swap/outfit vs `[0, 0.5, 1]` graded). */
+export function inferExprLevels(exp3Obj, isOutfit = false) {
+  if (isOutfit) return [...BINARY_LEVELS];
+  const params = Array.isArray(exp3Obj?.Parameters) ? exp3Obj.Parameters : [];
+  return params.some(p => BINARY_EXPR_PARAMS.has(p?.Id)) ? [...BINARY_LEVELS] : [...GRADED_LEVELS];
+}
+
+export const isAllowedWeight = (w, levels) =>
+  isFiniteNum(w) && Array.isArray(levels) && levels.some(v => Math.abs(v - w) < 1e-6);
+
+/** Resolve `{ [alias]: number[] }` allowed weight tiers from a model dir and its parsed `config.json`. */
+export function resolveExpressionLevels(modelDir, cfg) {
+  const outfits = new Set(Array.isArray(cfg?.outfits) ? cfg.outfits : []);
+  const root = path.resolve(modelDir);
+  const rootSep = root + path.sep;
+  const out = {};
+  for (const [alias, v] of Object.entries(cfg?.expressions || {})) {
+    if (Array.isArray(v?.levels)) {
+      try { out[alias] = normalizeLevels(v.levels); continue; } catch {}
+    }
+    const isOutfit = outfits.has(alias);
+    let levels = isOutfit ? [...BINARY_LEVELS] : [...GRADED_LEVELS];
+    if (typeof v?.file === 'string') {
+      const f = path.resolve(root, v.file);
+      if (f.startsWith(rootSep)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+          levels = inferExprLevels(parsed, isOutfit);
+        } catch {}
+      }
+    }
+    out[alias] = levels;
+  }
+  return out;
+}
 
 const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 const ALIAS_RE = /^[A-Za-z0-9_]{1,40}$/;
@@ -260,10 +315,15 @@ function validateAndBuildConfig(model, files, existingKey, model3, cdiNames) {
       for (const [alias, v] of entries) {
         if (!ALIAS_RE.test(alias)) throw new Error(`bad expression alias in config "${alias}"`);
         if (!isPlainObj(v)) throw new Error(`config.expressions.${alias} must be an object`);
-        for (const vk of Object.keys(v)) if (vk !== 'file') throw new Error(`unknown key "${vk}" in config.expressions.${alias}`);
+        for (const vk of Object.keys(v)) if (vk !== 'file' && vk !== 'levels') throw new Error(`unknown key "${vk}" in config.expressions.${alias}`);
         const { trimmed: rel } = validateSafeRelPath(v.file, `config.expressions.${alias}.file`);
         if (!/\.exp3\.json$/i.test(rel) || !files.has(rel)) throw new Error(`config.expressions.${alias}.file not found in bundle: ${rel}`);
-        expressions[alias] = { file: rel };
+        let explicitLevels;
+        if (v.levels !== undefined) {
+          try { explicitLevels = normalizeLevels(v.levels); }
+          catch (e) { throw new Error(`config.expressions.${alias}.levels: ${e.message}`); }
+        }
+        expressions[alias] = { file: rel, ...(explicitLevels ? { levels: explicitLevels } : {}) };
       }
     }
 
@@ -274,6 +334,13 @@ function validateAndBuildConfig(model, files, existingKey, model3, cdiNames) {
         if (typeof o !== 'string' || !Object.hasOwn(expressions, o)) throw new Error(`config.outfits entry "${o}" is not in config.expressions`);
         if (!outfits.includes(o)) outfits.push(o);
       }
+    }
+
+    for (const [alias, v] of Object.entries(expressions)) {
+      if (v.levels) continue;
+      let parsed = null;
+      try { parsed = JSON.parse(files.get(v.file).toString('utf8')); } catch {}
+      v.levels = inferExprLevels(parsed, outfits.includes(alias));
     }
 
     let credit;
@@ -331,6 +398,12 @@ function validateAndBuildConfig(model, files, existingKey, model3, cdiNames) {
       return (d.Parameters || []).some(p => OUTFIT_PARAM_RE.test(p.Id || '') || OUTFIT_NAME_RE.test(cdiNames[p.Id] || ''));
     } catch { return false; }
   }).map(([alias]) => alias).sort();
+
+  for (const [alias, v] of Object.entries(expressions)) {
+    let parsed = null;
+    try { parsed = JSON.parse(files.get(v.file).toString('utf8')); } catch {}
+    v.levels = inferExprLevels(parsed, outfits.includes(alias));
+  }
 
   return { config: { model, motions, expressions, outfits }, generatedConfig: true };
 }
