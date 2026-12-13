@@ -65,7 +65,7 @@ Plana 有两套外套状态（`ParamOutfitCoatDrape`，表情别名 `coatDraped`
 | `scripts/repro_dual_outfit.sh`（新） | 从旧线上包 + 仓库外的 `sleeve.png` 一键重建并与线上哈希逐文件比对（§13）；贴图从仓库外取并校验 sha256 |
 | `scripts/outfit_roundtrip.mjs`、`pose_sweep_check.py`、`elbow_edge_probe.py`、`sleeve_pixel_diff.py`、`smoke_outfit_switch.py`（新） | 验收脚本，见 §6 |
 | `assets/plana/`、`assets/arona/`（新） | 袖面贴图的 sha256（`SLEEVE.sha256`，**图片不入库**）、固定的 `landmarks.json`、旧/新线上包的 sha256 清单、`PROVENANCE.md` |
-| `scripts/extract_sleeve_from_bundle.py`、[SLEEVE-REDRAW.md](SLEEVE-REDRAW.md)（新） | 从线上包切出袖面作参考；重绘提示词骨架、参考图要求、验收 |
+| `scripts/extract_sleeve_from_bundle.py`、[SLEEVE-REDRAW.md](SLEEVE-REDRAW.md)（新） | 从线上包切出袖面作参考（**仅救援用**，不能当复现路径；复现的是模型包，不是重画袖图）；重绘提示词骨架、参考图要求、验收 |
 | `tests/test_dual_outfit.py`（新） | 离线测试：素材 sha、清单、预处理脚本、复现脚本、往返检查脚本的用法错误 |
 
 候选包的 `candidate-generator.patch`（12:48 版）与这些改动对 `8cfa2e7` 的 diff 完全一致（逐文件 `cmp`）。

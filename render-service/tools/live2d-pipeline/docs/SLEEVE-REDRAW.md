@@ -35,6 +35,11 @@
 
 ## 3. 复现线上包（Plana）
 
+> **复现的是模型包，不是重新画出那张袖图。** 袖图是一次性的重绘产物（§2：提示词、参考图、参数均未留存），本流程不会、也不能「复现」它；
+> 它做的是：给定**留底的旧包**和**库外留存、带 sha256 的袖图**，把线上 Plana 包逐文件重建出来（36 个文件哈希全部一致）。
+> 复现输入必须是留底的旧包（`<ARTIFACTS>/sleeve/plana/Plana-before-sleeve/`）与库外袖图（`<ARTIFACTS>/sleeve/plana/sleeve.png`，sha256 见 §1 与
+> `assets/plana/SLEEVE.sha256`），**不能**用 `scripts/extract_sleeve_from_bundle.py` 从线上包切出的袖面来代替。
+
 ```bash
 # 需要人提供两样：① 旧线上包目录（moc3 + 4096 图集，哈希见 assets/plana/SHA256SUMS.before-sleeve：
 #   Plana.moc3 9741bd67…、Plana.4096/texture_00.png 6802ba97…）；② sleeve.png（上表 sha256）
@@ -50,6 +55,9 @@ LIVE2D_PY=python3 scripts/repro_dual_outfit.sh plana <旧线上包目录> <空�
 ## 4. 给新模型重画一张袖面（可跑通的路径）
 
 **A. 取参考（从线上包切出现有袖面）**
+
+> **仅救援用：** `scripts/extract_sleeve_from_bundle.py` 只用来给重绘当参考、或在袖图原件丢失时抢救。从线上包切出袖面、再用它重建线上包，是**自证**
+> （输出由输入决定，哈希自然对得上），**不能当复现路径**；复现输入必须是留底的旧包与库外袖图（带 sha256），见 §3。
 
 ```bash
 python3 scripts/extract_sleeve_from_bundle.py <char> <线上包目录> <仓库外输出目录>
