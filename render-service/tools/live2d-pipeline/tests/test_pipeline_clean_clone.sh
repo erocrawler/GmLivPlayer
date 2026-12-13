@@ -8,7 +8,7 @@
 # 2. Starts every pipeline step from a directory OUTSIDE the repository, in `env -i` with: HOME pointing at a directory that
 #    does not exist, a PATH that contains only python/node/coreutils (no gemini-api), no GEMINI_* / LIVE2D_* variables.
 # 3. Runs the artwork-free synthetic character through
-#       make_synthetic_character -> build_live2d -> compile_motions -> make_config -> validate_motions -> verify_purismcore
+#       make_synthetic_character -> make_full_sleeve_source -> build_live2d -> qa_full_sleeve -> compile_motions -> make_config -> validate_motions -> verify_purismcore
 #    (verify_purismcore runs the real PurismCore from the snapshot's render-service/live2d/Core/).
 # 4. Negative / override checks (missing PurismCore gives a clear error, LIVE2D_PURISM_CORE is honoured, the optional gemini
 #    step fails politely instead of reading anything from the home directory).
@@ -90,7 +90,9 @@ run() { local name="$1"; shift; local out; out="$("${CLEAN[@]}" LIVE2D_CHAR=synt
 
 # ---- 4. the pipeline ----------------------------------------------------------------------------------------------------
 run "make_synthetic_character" "$PYBIN" "$P/tests/make_synthetic_character.py" "$WORK"
+run "make_full_sleeve_source"  "$PYBIN" "$P/scripts/make_full_sleeve_source.py"
 run "build_live2d"             "$PYBIN" "$P/scripts/build_live2d.py"
+run "qa_full_sleeve"           "$PYBIN" "$P/scripts/qa_full_sleeve.py"
 DIST="$WORK/dist/Synth"
 run "compile_motions"          "$PYBIN" "$P/motion_lib/compile_motions.py" "$DIST"
 run "make_config"              "$PYBIN" "$P/scripts/make_config.py"
