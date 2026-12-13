@@ -1,0 +1,109 @@
+[
+ {
+  "name": "s01_rest",
+  "pose": {},
+  "steps": 8
+ },
+ {
+  "name": "s02_wave_R",
+  "pose": {},
+  "motion": {
+   "name": "hand_wave"
+  },
+  "steps": 30
+ },
+ {
+  "name": "s03_wave_L",
+  "pose": {},
+  "motion": {
+   "name": "hand_wave_left"
+  },
+  "steps": 30
+ },
+ {
+  "name": "s04_bend90_R",
+  "pose": {
+   "ParamArmRElbow": 0.82
+  },
+  "steps": 8
+ },
+ {
+  "name": "s05_bend90_both",
+  "pose": {
+   "ParamArmRElbow": 0.82,
+   "ParamArmLElbow": 0.82
+  },
+  "steps": 8
+ },
+ {
+  "name": "s06_cross_in",
+  "pose": {
+   "ParamArmRShoulder": -1,
+   "ParamArmLShoulder": -1,
+   "ParamArmRElbow": -1,
+   "ParamArmLElbow": -1,
+   "ParamHandRForm": 0,
+   "ParamHandLForm": 0
+  },
+  "steps": 8
+ },
+ {
+  "name": "s07_shoulder_up_R",
+  "pose": {
+   "ParamArmRShoulder": 0.66,
+   "ParamArmRElbow": 1,
+   "ParamHandRWrist": 0.2
+  },
+  "steps": 8
+ },
+ {
+  "name": "d01_rest",
+  "pose": {
+   "ParamOutfitCoatDrape": 1
+  },
+  "steps": 8
+ },
+ {
+  "name": "d04_bend90_R",
+  "pose": {
+   "ParamOutfitCoatDrape": 1,
+   "ParamArmRElbow": 0.82
+  },
+  "steps": 8
+ },
+ {
+  "name": "d06_cross_in",
+  "pose": {
+   "ParamOutfitCoatDrape": 1,
+   "ParamArmRShoulder": -1,
+   "ParamArmLShoulder": -1,
+   "ParamArmRElbow": -1,
+   "ParamArmLElbow": -1
+  },
+  "steps": 8
+ },
+ {
+  "name": "e1_wave12",
+  "pose": {},
+  "motion": {
+   "name": "hand_wave"
+  },
+  "steps": 12
+ },
+ {
+  "name": "e2_wave24",
+  "pose": {},
+  "motion": {
+   "name": "hand_wave"
+  },
+  "steps": 24
+ },
+ {
+  "name": "e3_wave36",
+  "pose": {},
+  "motion": {
+   "name": "hand_wave"
+  },
+  "steps": 36
+ }
+]

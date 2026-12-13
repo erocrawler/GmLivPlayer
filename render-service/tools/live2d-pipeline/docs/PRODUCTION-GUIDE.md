@@ -19,10 +19,12 @@
 - **可选**（看图验证）：`render_pose_sheet.py` / `render_peaks.py` / `check_hands.py` 是纯 Python 软件光栅化，只要 pillow/numpy；想在真浏览器里看，要自备 Chromium（软件 WebGL）和 ffmpeg，流水线本身不调用它们。
 - 上传/渲染：render service 的 `render-client.py`（`upload-live2d`、`live2d-info`、`delete-live2d`）和它的密钥文件（只读文件，别打印内容）。
 
+**完整袖子模式**是默认行为：`configs/<角色>.json` 不写 `full_sleeve` 也会走（合成源，默认参数）；`"full_sleeve": {"enabled": false}` 才退回旧袖。
+
 ## 3. 步骤（`scripts/run_pipeline.sh`，`LIVE2D_CHAR=<角色>`）
 1. Banana 3 拆件（`scripts/banana_call.sh`，每次 2K、2:3、透明 PNG，thinking high）→ `extract_raw_images.py` 把响应里的 base64 图抽成 PNG。
 2. `prepare_parts.py`：拆左右、锁定躯干、生成表情覆盖件。`gen_expression_parts.py` 用程序画表情线条（星星眼、螺旋眼、泪等）。
-3. `build_live2d.py`：打图集（2048/4096）、网格、变形器、虹膜遮罩，写 `.moc3`。
+3. `make_full_sleeve_source.py` → `build_live2d.py` → `qa_full_sleeve.py`：先生成袖面源图，再打图集（2048/4096）、网格、变形器、虹膜遮罩，写 `.moc3`，最后跑袖子几何验收（翻面/边长比/共边点/镜像）。
 4. `compile_motions.py` + `motion_lib/packs/*.py`：把归一化动作写成 motion3（标准参数表在 `motion_lib/rig_contract.py`）。
 5. `make_config.py`、`validate_motions.py`、`verify_purismcore.mjs`。
 6. `render_pose_sheet.py` / `render_peaks.py` / `check_hands.py`：不影响编译；实际交付前应看图检查。
@@ -37,6 +39,8 @@
 - **指向动作被 9:16 画面切掉指尖**：线上 Live2D 任务强制竖屏，手臂水平伸出会出画；改成斜上举（肩 0.60 / 肘 0.50 量级，具体见各角色 `motion_params`）。
 - **look_left/right 不会回正**：它们 `hold_end`，末值留在 ∓21.9；已新增 `look_front`（头角度、身体、眼球三条恒 0，淡入过渡，不写死起始姿势，无口型曲线）。动作单上传：`PUT /live2d/<模型>/motions/look_front`。
 - **长袖角色**：Banana 会把上袖做到手腕，需要在 `tuning.elbow` 里截断上臂、淡入下臂。
+- **袖子一律走完整袖子模式**（`docs/FULL-SLEEVE.md`）：旧的「上袖 + 下袖各绑一个变形器」在肘部必有断口，弯到 90° 以上内侧还会翻面。新模型不要再手工调上下袖的重叠/淡入来遮缝；拆件时只需要保证上袖、前臂（和手）三层与母版配准，并留好整身原图作袖面取样依据。袖面**只能取样自原图/原拆件**，不得用生成模型另画一张袖子（纹样的周期、大小、到袖口的距离会对不上原设）；确需补图（例如袖口缺口）只做像素级修补，并在 FULL-SLEEVE.md 的素材来源表登记。
+- **手臂层序要按姿势验，不要只验垂手**：整臂放到躯干后面（Arona）垂手无缝，但手/前臂举到胸前会被躯干盖掉；Plana 这类会双手交叠于身前的角色，前臂必须在躯干前、上臂在躯干后（`full_sleeve.draw_order.torso` < `cuff`），分层交界放在两层不重叠的行带。验收看一帧「前臂压在衣身上」，再用亮色背景看胸口有没有缝。
 - **光脚**：配置 `appearance` 写什么，Banana 就画什么；需要鞋就要在描述里写并重拆腿脚。
 - 已知效果短板（Plana 配置）：刘海盖眼则眼型表情只在另一只眼上可见；嘴很短则嘴形表情不明显。
 

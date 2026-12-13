@@ -295,7 +295,14 @@ async function main() {
   const dIds = Array.from(dr.ids);
   const ro = Array.from(model.renderOrders);
   const byRo = dIds.map((id, i) => ({ id, ro: ro[i] })).sort((a, b) => a.ro - b.ro).map((x) => x.id);
-  const expectedOrder = CFG.part_specs.slice().sort((a, b) => a[1] - b[1]).map((x) => x[0]);
+  // Full-sleeve mode (default) draws body_torso at full_sleeve.draw_order.torso (516 = over the whole arm, 510 = legacy place).
+  const FS = CFG.full_sleeve || {};
+  const fsOn = FS.enabled !== false;
+  const torsoDo = fsOn ? Number((FS.draw_order || {}).torso ?? 516) : null;
+  const expectedOrder = CFG.part_specs
+    .map(([name, d]) => [name, name === 'body_torso' && fsOn ? torsoDo : d])
+    .sort((a, b) => a[1] - b[1])
+    .map((x) => x[0]);
   assert.deepEqual(byRo, expectedOrder, `Unexpected render order:\n got: ${byRo.join(', ')}\n exp: ${expectedOrder.join(', ')}`);
 
   const idxOf = (id) => dIds.indexOf(id);
@@ -327,8 +334,25 @@ async function main() {
     const [expMinX, expMaxY] = pxToModel(box[0], box[1]);
     const [expMaxX, expMinY] = pxToModel(box[2], box[3]);
     const b = boundsFromFrame(neutralFrame, id);
+    const sleevePiece = fsOn && /^arm_[RL]_(upper|lower)$/.test(id);
+    if (sleevePiece) continue;  // checked below as one surface per arm
     for (const [k, got, exp] of [['minX', b.minX, expMinX], ['maxX', b.maxX, expMaxX], ['minY', b.minY, expMinY], ['maxY', b.maxY, expMaxY]]) {
       assert.ok(Math.abs(got - exp) < 0.015, `${id}.${k}=${got.toFixed(4)} off from ${exp.toFixed(4)}`);
+    }
+  }
+  if (fsOn) {
+    // The sleeve is built from generated art (possibly trimmed or mirrored), so
+    // the old raw-art bbox is not the expected bounds of the emitted mesh.
+    const sleeveBounds = JSON.parse(fs.readFileSync(path.join(VERIFY, 'full_sleeve', 'neutral_bounds.json'), 'utf8'));
+    for (const id of ['arm_R_upper', 'arm_R_lower', 'arm_L_upper', 'arm_L_lower',
+      ...Object.entries(CFG.extra_parts || {}).filter(([, spec]) => /^sleeve_[RL]$/.test(spec.bind)).map(([name]) => name)]) {
+      const b = boundsFromFrame(neutralFrame, id);
+      const [ox, oy] = pxToModel(...landmarks[`shoulder_${id.split("_")[1]}_pivot`]);
+      for (const k of ['minX', 'maxX', 'minY', 'maxY']) {
+        const expected = sleeveBounds[id]?.[k] + (k.endsWith("X") ? ox : oy);
+        assert.ok(Number.isFinite(expected) && Math.abs(b[k] - expected) < 0.015,
+          `${id}.${k}=${b[k].toFixed(4)} off from emitted mesh bounds ${expected}`);
+      }
     }
   }
   console.log(`${pIds.length} params, ${dIds.length} drawables, masks, and neutral limb geometry verified.`);

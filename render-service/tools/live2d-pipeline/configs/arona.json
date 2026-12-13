@@ -455,5 +455,22 @@
    730,
    1500
   ]
+ },
+ "full_sleeve": {
+  "enabled": true,
+  "source": "file",
+  "file": "sleeve.png",
+  "frame": {"origin": [424, 1080], "rot": [0.969, 0.247], "scale": [3.05, 3.06]},
+  "h": 160,
+  "split_y": 180,
+  "y_range": [-400, 370],
+  "x_range": [-150, 150],
+  "window": 30,
+  "inner_soft": [-38, 40],
+  "inner_soft_ramp_deg": 0,
+  "support_x": [-83, 133],
+  "profile": {"adj": [[-300, -210, -120, 0, 80, 165, 235, 270], [0.92, 0.94, 1.04, 1.08, 1.03, 0.98, 1.03, 1.08]], "offset": [[-300, -215, -110, 0, 100, 160, 235, 275], [-19, -9, -4, 0, 2, 0, -10, -18]]},
+  "draw_order": {"upper": 508.0, "cuff": 514.0, "torso": 516.0},
+  "stub_unused": false
  }
 }

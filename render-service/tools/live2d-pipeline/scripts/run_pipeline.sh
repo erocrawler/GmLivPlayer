@@ -23,7 +23,11 @@ if (( prepare )); then
   "$PY" -B "$HERE/prepare_parts.py"
   "$PY" -B "$HERE/check_arm_geometry.py"
 fi
+# Full-sleeve mode (default for every character): single-sleeve sources, then the build, then the geometry QA.
+# make_full_sleeve_source.py does nothing for source="file"; qa_full_sleeve.py exits 0 when the mode is disabled.
+"$PY" -B "$HERE/make_full_sleeve_source.py"
 "$PY" -B "$HERE/build_live2d.py"
+"$PY" -B "$HERE/qa_full_sleeve.py"
 "$PY" -B "$ROOT/motion_lib/compile_motions.py" "$DIST"
 "$PY" -B "$HERE/make_config.py"
 "$PY" -B "$ROOT/motion_lib/validate_motions.py" "$DIST"

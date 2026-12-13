@@ -519,10 +519,12 @@
    "bind": "body"
   },
   "arm_R_upper_worn": {
-   "bind": "arm_R_upper"
+   "bind": "sleeve_R",
+   "texture": "arm_R_upper_worn"
   },
   "arm_L_upper_worn": {
-   "bind": "arm_L_upper"
+   "bind": "sleeve_L",
+   "texture": "arm_R_upper_worn"
   },
   "jacket_front": {
    "bind": "jacket_lapel",
@@ -562,5 +564,16 @@
     "pointing_left"
    ]
   }
+ },
+ "full_sleeve": {
+  "enabled": true,
+  "source": "layered",
+  "trim_upper_below": 0,
+  "repair_notch": false,
+  "h": 200,
+  "inner_soft": [-40, 45],
+  "inner_soft_ramp_deg": 110,
+  "support_x": [-98, 190],
+  "draw_order": {"upper": 508.0, "cuff": 514.0, "torso": 510.0}
  }
 }

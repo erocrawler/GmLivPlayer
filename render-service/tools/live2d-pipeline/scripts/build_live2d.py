@@ -13,6 +13,7 @@ from moc3 import Moc3, MocVersion, CountIdx, SECTION_LAYOUT
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import charcfg  # noqa: E402
+import full_sleeve  # noqa: E402
 ROOT = charcfg.ROOT
 NAME = charcfg.NAME
 if str(ROOT) not in sys.path:
@@ -24,6 +25,7 @@ from motion_lib.rig_contract import STANDARD_PARAM_MAP, STANDARD_PARAMS  # noqa:
 PARTS_CLEAN = charcfg.CLEAN
 LANDMARKS_PATH = charcfg.LANDMARKS
 DIST = charcfg.DIST
+SLEEVE_QA = charcfg.VERIFY / "full_sleeve"  # per-piece npz for scripts/qa_full_sleeve.py
 STEP_KEYS = [0.0, 0.24, 0.26, 1.0]
 GRADED_KEYS = [0.0, 0.5, 1.0]
 OUTFIT_KEYS = [0.0, 0.49, 0.51, 1.0]
@@ -42,6 +44,7 @@ CORE_PARTS: frozenset[str] = frozenset({
 })
 ALLOWED_EXTRA_BINDS: frozenset[str] = frozenset({
     "body", "head", "arm_R_upper", "arm_L_upper", "arm_R_lower", "arm_L_lower", "hand_R", "hand_L", "jacket_lapel",
+    "sleeve_R", "sleeve_L",
 })
 OUTFIT_ALIAS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
 OUTFIT_PARAM_RE = re.compile(r"^ParamOutfit[A-Z][A-Za-z0-9_]*$")
@@ -723,6 +726,7 @@ def main():
         arr = np.array(Image.open(PARTS_CLEAN / f"{name}.png").convert("RGBA"), dtype=np.uint8)
         raw_items.append((name, arr, bboxes[name]))
 
+    full_sleeve.join(raw_items, charcfg.PARTS)
     atlas, placements, atlas_size = pack_atlas(raw_items)
     tex_dir = DIST / f"{NAME}.{atlas_size}"
     tex_dir.mkdir(parents=True, exist_ok=True)
@@ -1065,6 +1069,11 @@ def main():
                 [],
                 [(1.0, meshes[ename]["do"], normalize_to_warp(meshes[ename]["verts"], bw_lat_bounds))],
             )
+        elif bind in ("sleeve_R", "sleeve_L"):
+            # outfit variant of the full sleeve (upper piece); the left twin re-uses the right sleeve's texture
+            side = bind[-1]
+            full_sleeve.rig(mb, part_arms, arm_chains[side], placements[espec.get("texture", ename)], atlas_size, W, H,
+                            landmarks, "upper", side, name=ename, do=meshes[ename]["do"], save_dir=SLEEVE_QA)
         elif bind in ("arm_R_upper", "arm_L_upper"):
             side = "R" if bind == "arm_R_upper" else "L"
             ch = arm_chains[side]
@@ -1184,6 +1193,10 @@ def main():
 
     # 4c. Core Upper Arms (do=508, 509)
     for side in ("R", "L"):
+        if full_sleeve.enabled():
+            full_sleeve.rig(mb, part_arms, arm_chains[side], placements["arm_R_upper"], atlas_size, W, H, landmarks,
+                            "upper", side, save_dir=SLEEVE_QA)
+            continue
         aname = f"arm_{side}_upper"
         ch = arm_chains[side]
         mb.add_art_mesh(
@@ -1196,16 +1209,18 @@ def main():
             [(1.0, meshes[aname]["do"], shift_points(meshes[aname]["verts"], ch["sh_ox"], ch["sh_oy"]))],
         )
 
-    # 4d. Armless Torso (do=510)
-    mb.add_art_mesh(
-        "body_torso",
-        part_body,
-        def_body_warp,
-        meshes["body_torso"]["uvs"],
-        meshes["body_torso"]["indices"],
-        [],
-        [(1.0, meshes["body_torso"]["do"], normalize_to_warp(meshes["body_torso"]["verts"], bw_lat_bounds))],
-    )
+    # 4d. Armless Torso (do=510) - legacy place; with full_sleeve draw_order.torso > cuff the torso is drawn after the arms (below)
+    if not full_sleeve.torso_over_arms():
+        mb.add_art_mesh(
+            "body_torso",
+            part_body,
+            def_body_warp,
+            meshes["body_torso"]["uvs"],
+            meshes["body_torso"]["indices"],
+            [],
+            [(1.0, full_sleeve.torso_order() if full_sleeve.enabled() else meshes["body_torso"]["do"],
+              normalize_to_warp(meshes["body_torso"]["verts"], bw_lat_bounds))],
+        )
 
     # 4e. Hands (do=511.5..512.6)
     for side in ("R", "L"):
@@ -1237,6 +1252,11 @@ def main():
     # 4f. Lower Arms (do=514, 515)
     for side in ("R", "L"):
         ch = arm_chains[side]
+        if full_sleeve.enabled():
+            cuff_texture = full_sleeve.cuff_texture_name()
+            full_sleeve.rig(mb, part_arms, ch, placements[cuff_texture], atlas_size, W, H, landmarks, "cuff", side,
+                            save_dir=SLEEVE_QA)
+            continue
         lname = f"arm_{side}_lower"
         mb.add_art_mesh(
             lname,
@@ -1246,6 +1266,20 @@ def main():
             meshes[lname]["indices"],
             [],
             [(1.0, meshes[lname]["do"], shift_points(meshes[lname]["verts"], ch["el_ox"], ch["el_oy"]))],
+        )
+
+    # 4d'. Armless torso over the whole arm (full-sleeve mode: the sleeve never switches between behind/in front of the
+    # torso, so there is no layer-switch seam at chest height; the cuff piece still covers the wrist because it is drawn
+    # after the hands).
+    if full_sleeve.torso_over_arms():
+        mb.add_art_mesh(
+            "body_torso",
+            part_body,
+            def_body_warp,
+            meshes["body_torso"]["uvs"],
+            meshes["body_torso"]["indices"],
+            [],
+            [(1.0, full_sleeve.torso_order(), normalize_to_warp(meshes["body_torso"]["verts"], bw_lat_bounds))],
         )
 
     # 4g. Head & All Facial Features (exact ascending do order!)

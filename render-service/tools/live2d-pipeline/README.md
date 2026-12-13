@@ -38,6 +38,10 @@ bash "$P/tests/test_pipeline_clean_clone.sh"
 - 已有预处理零件：放至 `parts_dir/clean/<part>.png`，将 `landmarks.json` 放至 `parts_dir/`。图片须共享画布坐标；用样例生成器查看关键点、画布和 bbox 格式。若从对齐好的母版/拆件图开始，参考[制作指南](docs/PRODUCTION-GUIDE.md)的输入，再加 `--prepare`。不要求拆件图来自某个特定工具。
 - 默认 Core 是 `../../live2d/Core/purismcore.js`（相对本 README 目录，不受工作目录或 `LIVE2D_ROOT` 影响）。可通过 `LIVE2D_PURISM_CORE` 指向兼容 Core 的 JS 文件；找不到时会提示路径及覆盖方式。
 
+## 袖子：完整袖子模式（默认）
+
+每条手臂是一张连续袖面直绑肩/肘/腕，肘区无拼缝、弯到 110° 无翻面，左臂是右臂的几何镜像并共用右袖 UV。**新模型一律按这个模式做**：规则、参数、层序、验收清单、Arona/Plana 实参和复现命令见 [docs/FULL-SLEEVE.md](docs/FULL-SLEEVE.md)。相关脚本：`scripts/full_sleeve.py`（网格与肘部弯曲）、`scripts/make_full_sleeve_source.py`（袖面源图）、`scripts/qa_full_sleeve.py`（几何验收，已接入 `run_pipeline.sh`）、`scripts/recover_parts_from_bundle.py` + `scripts/compare_bundles.py`（只剩成品包时还原零件并对比）。离线测试：`python -m unittest tests/test_full_sleeve.py`（需要 numpy / pillow / opencv）。
+
 ## 可选步骤
 
 - **Banana 拆件**：仅 `scripts/banana_call.sh <响应文件> <提示词> <输入图> [更多输入图...]` 需要联网及另行安装 `gemini-api` CLI；默认从 PATH 找，可用 `GEMINI_API_BIN` 指向其他可执行文件。密钥由 `GEMINI_API_KEY` 或 `GEMINI_API_KEY_FILE`（显式指定密钥文件）提供，不搜索家目录。不要把密钥、原始响应或素材写入仓库。用 `scripts/extract_raw_images.py` 提取响应中的图片，并按[拆件提示词示例](docs/agy_prompts.md)核对输出名、顺序及对齐。

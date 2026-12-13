@@ -1,0 +1,42 @@
+[
+ {
+  "name": "b01_rest",
+  "pose": {},
+  "steps": 8
+ },
+ {
+  "name": "b02_cross_in",
+  "pose": {
+   "ParamArmRShoulder": -1,
+   "ParamArmLShoulder": -1,
+   "ParamArmRElbow": -1,
+   "ParamArmLElbow": -1
+  },
+  "steps": 8
+ },
+ {
+  "name": "b03_bend90_R",
+  "pose": {
+   "ParamArmRElbow": 0.82
+  },
+  "steps": 8
+ },
+ {
+  "name": "b04_draped_rest",
+  "pose": {
+   "ParamOutfitCoatDrape": 1
+  },
+  "steps": 8
+ },
+ {
+  "name": "b05_draped_cross_in",
+  "pose": {
+   "ParamOutfitCoatDrape": 1,
+   "ParamArmRShoulder": -1,
+   "ParamArmLShoulder": -1,
+   "ParamArmRElbow": -1,
+   "ParamArmLElbow": -1
+  },
+  "steps": 8
+ }
+]
