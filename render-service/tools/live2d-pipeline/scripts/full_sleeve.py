@@ -131,6 +131,11 @@ def sleeve_texture_names() -> list[str]:
     return names
 
 
+def texture_config(name: str) -> dict:
+    """Per-atlas-sleeve overrides; upper and cuff use the same deformation settings."""
+    return {**CFG, **CFG.get("variants", {}).get(name, {})}
+
+
 def cuff_texture_name() -> str:
     """Atlas region used by both cuffs; layered sources retain their forearm art."""
     return "arm_R_lower" if CFG["source"] == "layered" else "arm_R_upper"
@@ -146,10 +151,9 @@ def join(items: list, parts_dir: Path) -> None:
     src_dir = parts_dir / "sleeves"
     for name in sleeve_texture_names():
         idx = next(i for i, it in enumerate(items) if it[0] == name)
-        if CFG["source"] == "file":
-            if name != "arm_R_upper":
-                raise SystemExit(f"full_sleeve: source=file supports only the core arm_R_upper texture, not {name}")
-            img = Image.open(parts_dir / CFG["file"]).convert("RGBA")
+        cfg = texture_config(name)
+        if cfg["source"] == "file":
+            img = Image.open(parts_dir / cfg["file"]).convert("RGBA")
         else:
             p = src_dir / f"{name}.png"
             if not p.is_file():
@@ -165,15 +169,15 @@ def join(items: list, parts_dir: Path) -> None:
         drop = [n for n in ("arm_R_lower", "arm_L_upper", "arm_L_lower") if n not in used]
         if CFG["source"] == "layered":
             drop.remove("arm_R_lower")
-        drop += [n for n, s in charcfg.EXTRA_PARTS.items() if s.get("bind") == "sleeve_L"]
+        drop += [n for n, s in charcfg.EXTRA_PARTS.items() if s.get("bind") in ("sleeve_L", "sleeve_cuff_R", "sleeve_cuff_L")]
     for name in drop:
         for i, it in enumerate(items):
             if it[0] == name:
                 items[i] = (name, stub, [0, 0, 4, 4])
 
 
-def _frame(marks: dict):
-    fr = CFG["frame"]
+def _frame(marks: dict, cfg: dict):
+    fr = cfg["frame"]
     if fr.get("mode") == "landmarks":
         s = complex(*marks["shoulder_R_pivot"]); w = complex(*marks["wrist_R_pivot"]); e = complex(*marks["elbow_R_pivot"])
         v = (w - s) / abs(w - s)
@@ -181,11 +185,11 @@ def _frame(marks: dict):
     return complex(*fr["origin"]), complex(*fr["rot"]), float(fr["scale"][0]), float(fr["scale"][1])
 
 
-def build_sleeve(side: str, zone: str, ch: dict, marks: dict, pl: dict, size: int, W: int, H: int):
+def build_sleeve(side: str, zone: str, ch: dict, marks: dict, pl: dict, size: int, W: int, H: int, cfg=None):
     """Grid, UVs, triangles and per-key positions of one sleeve piece (zone 'upper' or 'cuff') for one side.
 
     Positions are model-space offsets from the shoulder pivot (what the shoulder deformer expects)."""
-    cfg = CFG
+    cfg = CFG if cfg is None else cfg
     m = 1 if side == "R" else -1
     e = complex(*marks["elbow_" + side + "_pivot"])
     s = complex(*marks["shoulder_" + side + "_pivot"])
@@ -215,7 +219,7 @@ def build_sleeve(side: str, zone: str, ch: dict, marks: dict, pl: dict, size: in
     ax, ay = pl["atlas_xy"]
     x0, y0, x1, y1 = pl["canvas_box"]
     alpha = pl["patch"][:, :, 3]
-    org, rot, ssx, ssy = _frame(marks)
+    org, rot, ssx, ssy = _frame(marks, cfg)
     win = int(cfg["window"])
     grid, uv, idx, coords, solid = {}, [], [], [], []
 
@@ -236,7 +240,7 @@ def build_sleeve(side: str, zone: str, ch: dict, marks: dict, pl: dict, size: in
     xlo, xhi = cfg["x_range"]
     split = float(cfg["split_y"])
     for y in range(int(ylo), int(yhi), STEP):
-        if CFG["source"] == "layered":
+        if cfg["source"] == "layered":
             if (y >= float(cfg["upper_end"])) if zone == "upper" else (y < float(cfg["cuff_start"])):
                 continue
         elif (y < split) != (zone == "upper"):
@@ -286,16 +290,17 @@ def cuff_texture() -> str:
     return "arm_R_lower" if CFG["source"] == "layered" else "arm_R_upper"
 
 
-def rig(mb, part, ch, pl, size, W, H, marks, zone="upper", side="R", name=None, do=None, save_dir: Path | None = None):
+def rig(mb, part, ch, pl, size, W, H, marks, zone="upper", side="R", name=None, do=None, save_dir: Path | None = None, variant=None):
     """Emit one sleeve piece into the MocBuilder; save_dir (optional) receives <name>.npz for scripts/qa_full_sleeve.py."""
-    if zone in CFG["skip_pieces"]:
+    cfg = texture_config(variant)
+    if zone in cfg["skip_pieces"]:
         return
-    coords, uv, idx, kfs, solid = build_sleeve(side, zone, ch, marks, pl, size, W, H)
-    base = float(CFG["draw_order"][zone]) + (1.0 if side == "L" else 0.0) if do is None else float(do)
+    coords, uv, idx, kfs, solid = build_sleeve(side, zone, ch, marks, pl, size, W, H, cfg)
+    base = float(cfg["draw_order"][zone]) + (1.0 if side == "L" else 0.0) if do is None else float(do)
     name = name or f"arm_{side}_" + ("upper" if zone == "upper" else "lower")
     mb.add_art_mesh(name, part, ch["def_sh"], uv, idx, [(f"ParamArm{side}Elbow", KEYS)], [(1.0, base, k) for k in kfs])
     if save_dir is not None:
         save_dir.mkdir(parents=True, exist_ok=True)
         np.savez(save_dir / f"{name}.npz", pos=np.array([[list(p) for p in k] for k in kfs]), keys=KEYS,
                  idx=np.array(idx).reshape(-1, 3), coords=coords, uv=np.array(uv), solid=np.array(solid), side=side, zone=zone,
-                 split=float(CFG["split_y"]))
+                 split=float(cfg["split_y"]), variant=variant or "")

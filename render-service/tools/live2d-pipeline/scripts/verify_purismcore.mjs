@@ -345,7 +345,7 @@ async function main() {
     // the old raw-art bbox is not the expected bounds of the emitted mesh.
     const sleeveBounds = JSON.parse(fs.readFileSync(path.join(VERIFY, 'full_sleeve', 'neutral_bounds.json'), 'utf8'));
     for (const id of ['arm_R_upper', 'arm_R_lower', 'arm_L_upper', 'arm_L_lower',
-      ...Object.entries(CFG.extra_parts || {}).filter(([, spec]) => /^sleeve_[RL]$/.test(spec.bind)).map(([name]) => name)]) {
+      ...Object.entries(CFG.extra_parts || {}).filter(([, spec]) => /^sleeve_(?:cuff_)?[RL]$/.test(spec.bind)).map(([name]) => name)]) {
       const b = boundsFromFrame(neutralFrame, id);
       const [ox, oy] = pxToModel(...landmarks[`shoulder_${id.split("_")[1]}_pivot`]);
       for (const k of ['minX', 'maxX', 'minY', 'maxY']) {
@@ -387,6 +387,9 @@ async function main() {
     }
   }
 
+  for (const [name, motion] of Object.entries(motions)) {
+    seqSpecs[name] ??= [0, .25, .5, .75, 1].map(f => f * motion.Meta.Duration);
+  }
   const evaluatedSeqs = {};
   for (const [mname, times] of Object.entries(seqSpecs)) {
     evaluatedSeqs[mname] = times.map((t) => ({ t, ...evaluatePose(model, pIds, pDefaults, sampleMotion(motions[mname], t)) }));
@@ -416,6 +419,19 @@ async function main() {
     }
   }
 
+  for (const [alias, od] of Object.entries(CFG.outfits || {})) {
+    const blocked = new Set(od.blocks_motions || []);
+    for (const [name, times] of Object.entries(seqSpecs)) {
+      for (const t of times) {
+        for (const v of blocked.has(name) ? [0] : [0, 1]) {
+          const fr = evaluatePose(model, pIds, pDefaults, {...sampleMotion(motions[name], t), [od.param]: v});
+          for (const id of od.hide) assert.equal(opOf(fr, id), 1 - v, `${alias} ${name} ${t}: ${id}`);
+          for (const id of od.show) assert.equal(opOf(fr, id), v, `${alias} ${name} ${t}: ${id}`);
+        }
+      }
+    }
+  }
+  console.log(`Sampled ${Object.keys(evaluatedSeqs).length} motions and verified drawable gating in supported outfits.`);
   // Load & verify the generated model config (20 expression aliases)
   const cfg = JSON.parse(fs.readFileSync(path.join(DIST, `${NAME}.config.json`), 'utf8'));
   const expDefs = {};

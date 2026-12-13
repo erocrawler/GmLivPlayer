@@ -44,7 +44,7 @@ CORE_PARTS: frozenset[str] = frozenset({
 })
 ALLOWED_EXTRA_BINDS: frozenset[str] = frozenset({
     "body", "head", "arm_R_upper", "arm_L_upper", "arm_R_lower", "arm_L_lower", "hand_R", "hand_L", "jacket_lapel",
-    "sleeve_R", "sleeve_L",
+    "sleeve_R", "sleeve_L", "sleeve_cuff_R", "sleeve_cuff_L",
 })
 OUTFIT_ALIAS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
 OUTFIT_PARAM_RE = re.compile(r"^ParamOutfit[A-Z][A-Za-z0-9_]*$")
@@ -1069,11 +1069,14 @@ def main():
                 [],
                 [(1.0, meshes[ename]["do"], normalize_to_warp(meshes[ename]["verts"], bw_lat_bounds))],
             )
-        elif bind in ("sleeve_R", "sleeve_L"):
+        elif bind in ("sleeve_R", "sleeve_L", "sleeve_cuff_R", "sleeve_cuff_L"):
             # outfit variant of the full sleeve (upper piece); the left twin re-uses the right sleeve's texture
             side = bind[-1]
-            full_sleeve.rig(mb, part_arms, arm_chains[side], placements[espec.get("texture", ename)], atlas_size, W, H,
-                            landmarks, "upper", side, name=ename, do=meshes[ename]["do"], save_dir=SLEEVE_QA)
+            texture = espec.get("texture", ename)
+            zone = "cuff" if bind.startswith("sleeve_cuff_") else "upper"
+            variant = texture if texture in full_sleeve.CFG.get("variants", {}) else None
+            full_sleeve.rig(mb, part_arms, arm_chains[side], placements[texture], atlas_size, W, H,
+                            landmarks, zone, side, name=ename, do=meshes[ename]["do"], save_dir=SLEEVE_QA, variant=variant)
         elif bind in ("arm_R_upper", "arm_L_upper"):
             side = "R" if bind == "arm_R_upper" else "L"
             ch = arm_chains[side]

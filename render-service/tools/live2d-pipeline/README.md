@@ -40,7 +40,7 @@ bash "$P/tests/test_pipeline_clean_clone.sh"
 
 ## 袖子：完整袖子模式（默认）
 
-每条手臂是一张连续袖面直绑肩/肘/腕，肘区无拼缝、弯到 110° 无翻面，左臂是右臂的几何镜像并共用右袖 UV。**新模型一律按这个模式做**：规则、参数、层序、验收清单、Arona/Plana 实参和复现命令见 [docs/FULL-SLEEVE.md](docs/FULL-SLEEVE.md)。相关脚本：`scripts/full_sleeve.py`（网格与肘部弯曲）、`scripts/make_full_sleeve_source.py`（袖面源图）、`scripts/qa_full_sleeve.py`（几何验收，已接入 `run_pipeline.sh`）、`scripts/recover_parts_from_bundle.py` + `scripts/compare_bundles.py`（只剩成品包时还原零件并对比）。离线测试：`python -m unittest tests/test_full_sleeve.py`（需要 numpy / pillow / opencv）。
+每条手臂是一张连续袖面直绑肩/肘/腕，肘区无拼缝、弯到 110° 无翻面，左臂是右臂的几何镜像并共用右袖 UV。**新模型一律按这个模式做**：规则、参数、层序、验收清单、Arona/Plana 实参和复现命令见 [docs/FULL-SLEEVE.md](docs/FULL-SLEEVE.md)。相关脚本：`scripts/full_sleeve.py`（网格与肘部弯曲）、`scripts/make_full_sleeve_source.py`（袖面源图）、`scripts/qa_full_sleeve.py`（几何验收，已接入 `run_pipeline.sh`）、`scripts/recover_parts_from_bundle.py` + `scripts/compare_bundles.py`（只剩成品包时还原零件并对比）。离线测试：`python -m unittest tests/test_full_sleeve.py`（需要 numpy / pillow / opencv）。 双衣装（穿好 / 披外套）的构建补丁、重建脚本 `scripts/repro_dual_outfit.sh`、验收脚本（`outfit_roundtrip.mjs`、`pose_sweep_check.py`、`elbow_edge_probe.py`、`sleeve_pixel_diff.py`、`smoke_outfit_switch.py`）见同一文档的 §4、§6、§13；测试 `tests/test_dual_outfit.py`。
 
 ## 可选步骤
 
@@ -50,6 +50,8 @@ bash "$P/tests/test_pipeline_clean_clone.sh"
 ## 素材与授权
 
 角色设定、参考图及模型贴图可能受第三方版权保护；示例配置与提示词不授予角色或素材使用权。请自行确认授权与署名要求。不要提交素材、角色模型/贴图、生成的验收图或 Banana 原始响应；仓库仅保留代码、配置、动作库、文档与合成输入生成器。
+
+**图片不入库，入库的是方法**：新绘整袖贴图 `sleeve.png` 等美术产物一律不提交（`*.png` 保持默认忽略）。`assets/<char>/` 里只留可复现所需的文本：`SLEEVE.sha256`（贴图 sha256）、固定的 `landmarks.json`、新旧线上包的 sha256 清单与 `PROVENANCE.md`；贴图原件放仓库外 `$LIVE2D_ARTIFACTS/sleeve/<char>/`（缺省 `$HOME/arona-repos/artifacts`）。怎么得到、怎么重画、怎么复现见 [docs/SLEEVE-REDRAW.md](docs/SLEEVE-REDRAW.md)；`scripts/extract_sleeve_from_bundle.py` 可从线上包切出袖面作参考，`scripts/repro_dual_outfit.sh` 从旧线上包 + 贴图重建并逐文件比哈希（[docs/FULL-SLEEVE.md §13](docs/FULL-SLEEVE.md)）。模型包本体（moc3、图集、动作、表情）、母图、拆件、验收图、模型输出同样不入库。
 
 ### Oversized sleeves and half-worn coats
 

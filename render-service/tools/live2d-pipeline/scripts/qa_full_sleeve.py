@@ -100,7 +100,7 @@ def main() -> int:
         side = str(f["side"])
         cc = {tuple(c): i for i, c in enumerate(f["coords"].tolist())}
         for uname, u in files.items():
-            if str(u["zone"]) != "upper" or str(u["side"]) != side:
+            if str(u["zone"]) != "upper" or str(u["side"]) != side or str(u.get("variant", "")) != str(f.get("variant", "")):
                 continue
             uc = {tuple(c): i for i, c in enumerate(u["coords"].tolist())}
             shared = sorted(set(cc) & set(uc))

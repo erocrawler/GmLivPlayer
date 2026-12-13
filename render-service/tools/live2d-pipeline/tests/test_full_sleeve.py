@@ -234,7 +234,13 @@ class Configs(unittest.TestCase):
         self.assertEqual(fp["source"], "layered")
         self.assertLess(fp["draw_order"]["torso"], fp["draw_order"]["cuff"])         # forearm in front: folded-arm poses
         binds = {n: s["bind"] for n, s in plana["extra_parts"].items() if s["bind"].startswith("sleeve_")}
-        self.assertEqual(binds, {"arm_R_upper_worn": "sleeve_R", "arm_L_upper_worn": "sleeve_L"})
+        self.assertEqual(binds, {"arm_R_upper_worn": "sleeve_R", "arm_L_upper_worn": "sleeve_L",
+                                 "arm_R_lower_worn": "sleeve_cuff_R", "arm_L_lower_worn": "sleeve_cuff_L"})
+        for side in "RL":
+            self.assertEqual(plana["extra_parts"][f"arm_{side}_lower_worn"]["texture"], "arm_R_upper_worn")
+            self.assertIn(f"arm_{side}_lower_worn", plana["outfits"]["coatDraped"]["hide"])
+            self.assertIn(f"arm_{side}_lower", plana["outfits"]["coatDraped"]["show"])
+        self.assertEqual(plana["full_sleeve"]["variants"]["arm_R_upper_worn"]["source"], "file")
         for n in ("arm_R_upper_worn", "arm_L_upper_worn"):
             self.assertEqual(plana["extra_parts"][n]["texture"], "arm_R_upper_worn")  # the left twin uses the right art
 

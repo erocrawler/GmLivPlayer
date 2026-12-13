@@ -151,8 +151,24 @@
    ]
   ],
   [
+   "arm_R_lower_worn",
+   514.5,
+   [
+    6,
+    8
+   ]
+  ],
+  [
    "arm_L_lower",
    515.0,
+   [
+    6,
+    8
+   ]
+  ],
+  [
+   "arm_L_lower_worn",
+   515.5,
    [
     6,
     8
@@ -538,6 +554,14 @@
     1090.0
    ],
    "xpad_px": 160.0
+  },
+  "arm_R_lower_worn": {
+   "bind": "sleeve_cuff_R",
+   "texture": "arm_R_upper_worn"
+  },
+  "arm_L_lower_worn": {
+   "bind": "sleeve_cuff_L",
+   "texture": "arm_R_upper_worn"
   }
  },
  "outfits": {
@@ -548,14 +572,18 @@
     "torso_worn_under",
     "arm_R_upper_worn",
     "arm_L_upper_worn",
-    "torso_worn"
+    "torso_worn",
+    "arm_R_lower_worn",
+    "arm_L_lower_worn"
    ],
    "show": [
     "torso_under",
     "arm_R_upper",
     "arm_L_upper",
     "body_torso",
-    "jacket_front"
+    "jacket_front",
+    "arm_R_lower",
+    "arm_L_lower"
    ],
    "blocks_motions": [
     "hand_wave",
@@ -571,9 +599,58 @@
   "trim_upper_below": 0,
   "repair_notch": false,
   "h": 200,
-  "inner_soft": [-40, 45],
+  "inner_soft": [
+   -40,
+   45
+  ],
   "inner_soft_ramp_deg": 110,
-  "support_x": [-98, 190],
-  "draw_order": {"upper": 508.0, "cuff": 514.0, "torso": 510.0}
+  "support_x": [
+   -98,
+   190
+  ],
+  "draw_order": {
+   "upper": 508.0,
+   "cuff": 514.0,
+   "torso": 510.0
+  },
+  "variants": {
+   "arm_R_upper_worn": {
+    "enabled": true,
+    "source": "file",
+    "trim_upper_below": null,
+    "repair_notch": false,
+    "h": 230,
+    "inner_soft": [
+     -27,
+     32
+    ],
+    "inner_soft_ramp_deg": 70,
+    "support_x": [
+     -98,
+     190
+    ],
+    "draw_order": {
+     "upper": 508.0,
+     "cuff": 514.0,
+     "torso": 510.0
+    },
+    "file": "sleeve.png",
+    "frame": {
+     "origin": [
+      385,
+      1110
+     ],
+     "rot": [
+      0.971,
+      0.24
+     ],
+     "scale": [
+      3.0,
+      2.8
+     ]
+    },
+    "split_y": 160
+   }
+  }
  }
 }
