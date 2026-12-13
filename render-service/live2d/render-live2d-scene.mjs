@@ -1,3 +1,4 @@
+import { liveGaze } from './live-gaze.mjs';
 import { highlightAt, NAMEPLATE_DEFAULTS, lerp, lerpHex } from './scene-core.mjs';
 
 const params = new URLSearchParams(location.search);
@@ -120,20 +121,6 @@ function poseAt(t, keys = shots) {
   return { pose: [0.5, 0.5, 1], focus: null };
 }
 
-function yawTo(actor, id) {
-  if (!id || id === 'camera') return 0;
-  const other = layers.get(id)?.actor;
-  return other ? Math.sign(other.place.cx - actor.place.cx) : 0;
-}
-function gaze(actor, lk) {
-  const look = actor.look;
-  const base = actor.place.face === 'right' ? 1 : actor.place.face === 'left' ? -1 : 0;
-  const direction = look && lk ? lerp(yawTo(actor, lk.from), yawTo(actor, lk.to), lk.k) : base;
-  if (Math.abs(direction) < 1e-8) return null;
-  return { yaw: direction * Math.min(18, (look?.maxYawDeg ?? 30) * (look?.headWeight ?? .55)),
-    eye: direction * Math.min(.48, .36 * (look?.eyeWeight ?? 1)) };
-}
-
 function drawPlate(layer, px, py, visibleH, camZoom, hl) {
   if (!spec.nameplate?.enabled) return;
   const P = spec.nameplate;
@@ -203,7 +190,7 @@ window.stepScene = (frame) => {
     const mouth = clamp(f.mouth ?? 0, 0, 1), vowel = clamp(f.vowel ?? 0, -1, 1), hl = clamp(f.hl ?? 0, 0, 1);
     if (f.expr !== undefined) player.setExprs(f.expr);
     for (const act of f.acts || []) if (!player.startMotion(act, 2)) throw new Error(`unknown Live2D motion ${act} for ${actor.id}`);
-    const result = player.stepLayer({ mouth, vowel, dt: frame.dt, turn: gaze(actor, f.look) });
+    const result = player.stepLayer({ mouth, vowel, dt: frame.dt, turn: liveGaze(actor, f, layers, W / H) });
     const h = highlightAt(spec.highlight, hl);
     const { z, cx, footY } = actor.place;
     const figureH = actor.place.h * (actor.place.scale ?? 1) * h.scale * H;

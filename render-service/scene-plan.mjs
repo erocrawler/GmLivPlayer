@@ -500,7 +500,16 @@ export function buildFramePlan(scene, envelopes, vowels = null) {
       if (i === 0 || k !== idxAt(st, tp)) f.expr = st.events[k].map;
       const acts = st.actions.filter(a => a.t <= t + 1e-9 && a.t > tp + 1e-9).map(a => a.name);
       if (acts.length) f.acts = acts;
-      if (look?.[id]) { const lk = lookFrame(look[id], t, st.a.look.easeMs / 1000); if (lk) f.look = lk; }
+      if (look?.[id]) {
+        const at = (offset) => lookFrame(look[id], t - offset, st.a.look.easeMs / 1000);
+        const lk = at(0);
+        if (lk) f.look = lk;
+        // Sample the same debounced track; never delay speech, action or camera clocks.
+        if (st.a.live2d) {
+          f.headLook = at(0.10);
+          f.bodyLook = at(0.19);
+        }
+      }
       out[id] = f;
     }
     return { i, t, speaker, actors: out };

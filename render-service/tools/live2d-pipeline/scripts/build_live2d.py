@@ -14,6 +14,7 @@ from moc3 import Moc3, MocVersion, CountIdx, SECTION_LAYOUT
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import charcfg  # noqa: E402
 import full_sleeve  # noqa: E402
+import face_perspective  # noqa: E402
 ROOT = charcfg.ROOT
 NAME = charcfg.NAME
 if str(ROOT) not in sys.path:
@@ -721,6 +722,9 @@ def main():
     face_cx = float(landmarks["face_cx"])
     bboxes = landmarks["bboxes"]
 
+    perspective = face_perspective.enabled(charcfg.TUNING)
+    face_width = (bboxes["head_face"][2] - bboxes["head_face"][0]) / W
+
     raw_items = []
     for name, _, _ in PART_SPECS:
         arr = np.array(Image.open(PARTS_CLEAN / f"{name}.png").convert("RGBA"), dtype=np.uint8)
@@ -903,6 +907,8 @@ def main():
                     crown_lock = min(1.0, max(0.0, (0.78 - t) / 0.35)) if depth > 0 else 1.0
                     dx = nx_a * (0.022 * depth * (0.45 + 0.55 * crown_lock) + 0.026 * bell_x)
                     dx -= nx_a * rx * (0.06 if (rx * nx_a) > 0 else 0.025) * abs(nx_a)
+                    if perspective and did in ("Def_FrontHairTurn", "Def_BackHairTurn", "Def_HeadbandTurn"):
+                        dx += face_width * face_perspective.hair_shift(nx_a, depth, crown_lock)
                     dy = ny_a * (0.018 * depth + 0.024 * bell_y) + abs(nx_a) * 0.003 * (0.5 - abs(s - 0.5))
                     dy -= ny_a * ry * 0.04 * abs(ny_a)
                     pts.append((x + dx - neck_ox, y + dy - neck_oy))
@@ -1303,6 +1309,11 @@ def main():
                 dx -= nx_a * (x - face_cx_m) * (0.08 + 0.14 * forehead_tuck) * abs(nx_a)
                 dy = ny_a * (0.026 * math.exp(-((t - 0.45) / 0.45) ** 2) + 0.006)
                 dy -= ny_a * (y - face_cy_m) * 0.04 * abs(ny_a)
+                if perspective and nx_a:
+                    # Replace the legacy signed squeeze, which expands on left turns.
+                    shift_x, shift_y = face_perspective.face_shift(s, t, nx_a)
+                    dx = shift_x * (hf_bounds[2] - hf_bounds[0])
+                    dy += shift_y * (hf_bounds[3] - hf_bounds[1])
                 pts.append((x + dx - neck_ox, y + dy - neck_oy))
             hf_kfs.append((1.0, pts))
 

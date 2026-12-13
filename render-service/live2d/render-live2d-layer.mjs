@@ -1,6 +1,7 @@
 // Each actor runs the existing frame-stepped bundle in its own same-origin realm.
 // Keep the shipped /jobs page and its bundle byte-for-byte unchanged. The hooks
 // below are isolated to this iframe and the parent never imports them.
+import { createIdleDirector, idleAxes, applyIdle } from './idle-director.mjs';
 import { createBlinkDirector, stepBlinkDirector } from './blink-envelope.mjs';
 
 try {
@@ -10,7 +11,11 @@ try {
 
   const stage = document.getElementById('stage');
   const getContext = stage.getContext.bind(stage);
-  const blink = createBlinkDirector(new URLSearchParams(location.search).get('seed') || '0');
+  const seed = new URLSearchParams(location.search).get('seed') || '0';
+  const blink = createBlinkDirector(seed);
+  // Scene seeds are "layerIndex:actorId"; reordering layers must not change idle.
+  const idle = createIdleDirector(seed.replace(/^\d+:/, ''));
+  let idlePose;
   let gl, inStep = false, turn = null, lastPose = null, curMouth = 0, curVowel = 0, curBlink = null;
   stage.getContext = (name, options) => {
     const context = getContext(name, options);
@@ -26,7 +31,7 @@ try {
     return context;
   };
 
-  const aliases = { yaw: ['ParamAngleX', 'AngleX'], pitch: ['ParamAngleY', 'AngleY'],
+  const aliases = { bodyYaw: ['ParamBodyAngleX', 'BodyAngleX'], yaw: ['ParamAngleX', 'AngleX'], pitch: ['ParamAngleY', 'AngleY'],
     eye: ['ParamEyeBallX', 'EyeBallX'], eyeY: ['ParamEyeBallY', 'EyeBallY'], mouth: ['ParamMouthOpenY'] };
   const findParam = (p, ids) => ids.map((id) => p.ids.indexOf(id)).find((i) => i >= 0) ?? -1;
   const BINARY_SWAP_PARAMS = ['ParamEyeHide', 'ParamEyeCircle', 'ParamEyeHau', 'ParamEyeSmileArc', 'ParamEyeSpiral', 'ParamMouthWobble'];
@@ -37,6 +42,7 @@ try {
     let meta = indices.get(this);
     if (!meta) {
       meta = {
+        axes: Object.keys(idleAxes).map(id => [id, findParam(p, ['Param' + id, id])]).filter(([, i]) => i >= 0),
         turn: Object.fromEntries(Object.entries(aliases).map(([k, ids]) => [k, findParam(p, ids)])),
         binary: BINARY_SWAP_PARAMS.map((id) => p.ids.indexOf(id)).filter((i) => i >= 0),
         outfits: p.ids.map((id, i) => (/^ParamOutfit/.test(id) ? i : -1)).filter((i) => i >= 0),
@@ -65,6 +71,8 @@ try {
       const snapped = value >= 0.5 ? 1 : 0;
       if (snapped !== value) { restored.push([oi, value]); p.values[oi] = snapped; }
     }
+    // motionState reflects auto-return to idle inside this very step.
+    applyIdle(p, meta.axes, idlePose, window.motionState(), window.baseLoop(), setTemp);
     if (curBlink) {
       setTemp(meta.eyeL, curBlink.eyeL);
       setTemp(meta.eyeR, curBlink.eyeR);
@@ -90,6 +98,7 @@ try {
     inStep = true; turn = look; lastPose = null;
     curMouth = Math.max(0, Math.min(1, Number(mouth) || 0));
     curVowel = Math.max(-1, Math.min(1, Number(vowel) || 0));
+    idlePose = idle(dt);
     curBlink = stepBlinkDirector(blink, dt);
     try {
       const res = window.step(mouth, dt);

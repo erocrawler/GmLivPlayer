@@ -24,7 +24,7 @@ put() { # src dst
 }
 for f in "${service[@]}"; do put "$here/$f" "$dest/service/$f"; done
 for f in "${player[@]}"; do put "$here/$f" "$dest/player/$f"; done
-live2dPages=(render-live2d.html render-live2d-scene.html render-live2d-scene.mjs render-live2d-layer.html render-live2d-layer.mjs blink-envelope.mjs)
+live2dPages=(render-live2d.html render-live2d-scene.html render-live2d-scene.mjs render-live2d-layer.html render-live2d-layer.mjs blink-envelope.mjs live-gaze.mjs idle-director.mjs)
 for f in "${live2dPages[@]}"; do put "$here/live2d/$f" "$dest/player/$f"; done
 for d in Core Framework live2d-assets; do put "$here/live2d/$d" "$dest/player/$d"; done
 echo "staged $(( ${#service[@]} + ${#player[@]} + ${#live2dPages[@]} + 3 )) entries into $dest (service/ ${#service[@]}, player/ ${#player[@]}+${#live2dPages[@]}+3)"
