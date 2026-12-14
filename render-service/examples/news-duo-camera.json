@@ -1,0 +1,20 @@
+{
+  "schema": "arona-scene/1",
+  "canvas": { "orientation": "landscape", "fps": 24 },
+  "pre": 0.5, "post": 0.8,
+  "background": { "bg3d": "arona_room.glb" },
+  "camera": { "mode": "speaker", "view": "wide", "speaker": { "shot": { "zoom": 1.6, "lens": 1.6, "y": 0.05 }, "dur": 0.5, "lead": 0.15, "minShot": 0.8, "outro": "wide" } },
+  "filter": { "preset": "blue-night", "grade": 0.5, "bloom": 0.6, "dof": 0.5, "sparkle": 0 },
+  "lookAt": { "mode": "auto" },
+  "nameplate": { "enabled": true, "pos": "above" },
+  "actors": [
+    { "id": "arona", "name": "阿罗娜", "vrm": "arona_toon3c.vrm" },
+    { "id": "miku",  "name": "初音",   "vrm": "HatsuneMikuNT.vrm" }
+  ],
+  "timeline": [
+    { "speaker": "arona", "audio": "t_a1.wav", "text": "早上好，欢迎收看今天的早间新闻。", "action": "nod" },
+    { "speaker": "miku",  "audio": "t_c1.wav", "gap": 0.35, "text": "先来看第一条：……（这里是新闻要点）" },
+    { "speaker": "arona", "audio": "t_a2.wav", "gap": 0.35, "text": "也就是说，……（补充一句）" },
+    { "speaker": "miku",  "audio": "t_d1.wav", "gap": 0.35, "text": "以上就是这条新闻，我们下一条再见。" }
+  ]
+}

@@ -208,7 +208,8 @@ test('every shipped flat example validates (with permissive models/audio), and t
   const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '../examples'), caps = { expressions: ['smile', 'happy', 'angry', 'sad', 'relaxed', 'surprised'], actions: ['nod', 'shake', 'tilt', 'hop', 'shy'] };
   const ctx = fakeCtx({ vrmCaps: () => caps, audioInfo: () => ({ dur: 1.5, rate: 24000 }), hasBg: () => true, hasAnimation: () => true });
   let checked = 0;
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json') && !/screenplay/.test(x))   // screenplays (news-duo-screenplay.json) are hydrogen's input to tools/news_compile.py, not scene requests
+   ) {
     const body = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); if (body.background?.bg3d) continue;   // rooms need the real GLB: covered by the dev smoke
     const { scene } = validateScene(body, ctx); checked++;
     if (/lookat/.test(f)) assert.ok(scene.actors.some((a) => a.look), `${f}: lookAt should be on`);

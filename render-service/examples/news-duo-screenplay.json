@@ -1,0 +1,101 @@
+{
+ "meta": {
+  "date": "2026-12-02",
+  "title": "格式样例（不是真新闻，台词只用来演示字段）",
+  "language": "ja"
+ },
+ "scene": {
+  "canvas": "portrait",
+  "layout": "duo-lr",
+  "room": "arona_room.glb",
+  "base_view": {
+   "x": 0,
+   "y": 0.33,
+   "zoom": 2.6,
+   "pitch": 0,
+   "yaw": 0,
+   "lens": 1
+  },
+  "nameplate": true,
+  "filter": "blue-night",
+  "actors": [
+   {
+    "id": "arona",
+    "vrm": "arona_toon3c.vrm",
+    "name": "アロナ",
+    "scale": 0.83
+   },
+   {
+    "id": "plana",
+    "vrm": "plana_polandick.vrm",
+    "name": "プラナ",
+    "scale": 1
+   }
+  ],
+  "cx": {
+   "arona": 0.42,
+   "plana": 0.58
+  }
+ },
+ "lines": [
+  {
+   "id": "l1",
+   "speaker": "arona",
+   "tone": "lively",
+   "text": "こんばんは、先生！アロナです！",
+   "expr": {
+    "happy": 1
+   },
+   "action": "nod",
+   "to": "camera",
+   "shot": {
+    "view": "wide"
+   }
+  },
+  {
+   "id": "l2",
+   "speaker": "plana",
+   "tone": "calm",
+   "text": "プラナです。今夜のニュースをお伝えします。",
+   "to": "camera",
+   "gap": 0.3,
+   "shot": {
+    "view": "half",
+    "focus": "plana"
+   }
+  },
+  {
+   "id": "l3",
+   "speaker": "arona",
+   "tone": "lively",
+   "text": "まずは、AIの新しい発表からです！",
+   "expr": {
+    "happy": 1
+   },
+   "to": "camera",
+   "gap": 0.35,
+   "shot": {
+    "view": "half",
+    "focus": "arona"
+   },
+   "anim": {
+    "file": "greeting.vrma",
+    "layer": "upper",
+    "offset": 0.1
+   }
+  },
+  {
+   "id": "l4",
+   "speaker": "plana",
+   "tone": "calm",
+   "text": "詳細は、次の通りです。……以上です。",
+   "to": "arona",
+   "gap": 0.35,
+   "shot": {
+    "view": "bust",
+    "focus": "plana"
+   },
+   "action": "tilt"
+  }
+ ]
+}

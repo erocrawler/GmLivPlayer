@@ -116,6 +116,7 @@ S1 page-load guard (a missing page module now fails in ~2 s instead of after 181
 ## What was verified locally for the camera + filter round (2026-12-02, software GL, nothing on the 3090)
 
 * `bash tools/test.sh`: 113 tests pass (83 before this round + 30 new camera / filter / route / example tests); `--fault`: 5/5 cases pass (frame timeout, loop budget, broken VRM, page 404, hung ffmpeg).
+* Old scripts, old code (`a1c6a96`, a `git worktree`, removed afterwards) vs new, same assets, `idle:false`, 640×360 @ 12: `/scenes/validate` plans of all 13 old examples identical; flat scenes (duo-landscape, trio-lookat, news-duo-lookat, quad-portrait):
 * Old scripts, old code (`a1c6a96`, a `git worktree`, removed afterwards) vs new, same assets, `idle:false`, 640×360 @ 12: `/scenes/validate` plans of all 13 old examples identical; flat scenes (duo-landscape, trio-lookat, duo-dialogue-lookat, quad-portrait):
   per-frame `sent`/`applied` identical and all decoded frames bit-identical (a cold first run of a freshly started server differed from later runs on the OLD code too — compare warm runs); room scenes (duo-room-walk, duo-room-walk-lookat):
   `sent`/`applied` identical, pixels equal to the old code within the renderer's own run-to-run noise (mean abs diff ≈ 0.5 of 255 either way).

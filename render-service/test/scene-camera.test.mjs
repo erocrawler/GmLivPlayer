@@ -174,7 +174,8 @@ test('every shipped example validates, rooms too; the camera / filter examples r
     anchors: { 'desk15-seat': { x: 12.54, z: 13.45, y: 0.34, yaw: 0 }, 'desk15-side': { x: 15.56, z: 11.87, y: 0, yaw: 0 } } } } : null);
   const ctx = fakeCtx({ vrmCaps: () => caps, audioInfo: () => ({ dur: 1.5, rate: 24000 }), hasBg: () => true, hasAnimation: () => true, roomCaps });
   const seen = {};
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json') && !/screenplay/.test(x))   // screenplays (news-duo-screenplay.json) are hydrogen's input to tools/news_compile.py, not scene requests
+   ) {
     const { scene } = validateScene(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')), ctx); seen[f] = scene;
     // The lookat-camera-filter fixture has only a fixed camera.view; that normalizes to scene.view.
     const fixedView = f === 'duo-room-lookat-camera-filter.json';
